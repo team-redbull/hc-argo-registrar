@@ -61,12 +61,14 @@ spec:
             - {name: LOG_LEVEL, value: {{ .Values.logLevel | quote }}}
           ports:
             - {name: metrics, containerPort: 9115}
+          {{- /* shell-operator's HTTP server (metrics) answers / with 200 once it runs;
+                 it has no /healthz. */}}
           livenessProbe:
-            httpGet: {path: /healthz, port: metrics}
+            httpGet: {path: /, port: metrics}
             initialDelaySeconds: 10
             periodSeconds: 30
           readinessProbe:
-            httpGet: {path: /healthz, port: metrics}
+            httpGet: {path: /, port: metrics}
             periodSeconds: 10
           securityContext:
             allowPrivilegeEscalation: false

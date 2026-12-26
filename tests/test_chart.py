@@ -65,7 +65,7 @@ def test_one_replica_recreate_restricted_and_memory_backed():
     e = env(docs)
     for var in ("WORK", "HOME", "SHELL_OPERATOR_TMP_DIR", "DEBUG_UNIX_SOCKET"):
         assert e[var].startswith("/tmp"), var
-    assert c["livenessProbe"]["httpGet"]["path"] == "/healthz"
+    assert c["livenessProbe"]["httpGet"]["path"] == c["readinessProbe"]["httpGet"]["path"] == "/"
     assert c["image"] == "registry.example.internal:5000/team-redbull/hc-argo-registrar:0.1.0"
 
 

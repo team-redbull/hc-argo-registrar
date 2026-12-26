@@ -119,6 +119,10 @@ def read_kubeconfig(path: str) -> dict:
         return json.load(fh)  # the tests write kubeconfigs as JSON, which is YAML too
 
 
+if os.environ.get("FAKE_ENV_LOG"):
+    with open(os.environ["FAKE_ENV_LOG"], "a") as fh:
+        fh.write(json.dumps({"KUBECONFIG": os.environ.get("KUBECONFIG", ""), "args": args}) + "\n")
+
 w = words()
 ns = opt("-n") or ""
 kubeconfig = opt("--kubeconfig")

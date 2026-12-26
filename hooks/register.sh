@@ -45,6 +45,7 @@ GUEST_CLUSTER_ROLE=${GUEST_CLUSTER_ROLE:-cluster-admin}
 CONFIG_DIR=${CONFIG_DIR:-/etc/hc-argo-registrar}
 WORK=${WORK:-/tmp/hc-argo-registrar}
 KUBECTL=${KUBECTL:-kubectl}
+SA_DIR=${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}
 
 readonly MANAGER=hc-argo-registrar
 readonly P=hc-argo-registrar.redbull.io          # annotations on the Argo CD Secrets
@@ -61,6 +62,24 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 now() { printf '%s\n' "${HC_ARGO_REGISTRAR_NOW:-$(date +%s)}"; }
 
 hub() { "$KUBECTL" --request-timeout="$REQUEST_TIMEOUT" "$@"; }
+
+# kubectl drops its in-cluster fallback as soon as a flag such as --request-timeout is
+# given (it then dials localhost:8080). In a pod, give it an explicit kubeconfig built
+# from the ServiceAccount mount; tokenFile makes it re-read the rotating token.
+hub_kubeconfig() {
+    [[ -z ${KUBECONFIG:-} && -n ${KUBERNETES_SERVICE_HOST:-} && -r $SA_DIR/token ]] || return 0
+    local host=$KUBERNETES_SERVICE_HOST
+    [[ $host == *:* ]] && host="[$host]"
+    jq -n --arg server "https://$host:${KUBERNETES_SERVICE_PORT:-443}" \
+        --arg ca "$SA_DIR/ca.crt" --arg token "$SA_DIR/token" '{
+      apiVersion: "v1", kind: "Config",
+      clusters: [{name: "hub", cluster: {server: $server, "certificate-authority": $ca}}],
+      users: [{name: "hc-argo-registrar", user: {tokenFile: $token}}],
+      contexts: [{name: "hub", context: {cluster: "hub", user: "hc-argo-registrar"}}],
+      "current-context": "hub"
+    }' > "$WORK/hub.kubeconfig"
+    export KUBECONFIG="$WORK/hub.kubeconfig"
+}
 
 # 16 hex characters of SHA-256 over stdin (sha256sum in the image, shasum on a Mac).
 digest() {
@@ -429,6 +448,7 @@ metric() { # name value labels-json
 reconcile() {
     [[ -n $ARGO_NAMESPACE ]] || die "ARGO_NAMESPACE is required"
     rm -rf "$WORK"; mkdir -p "$WORK"
+    hub_kubeconfig
 
     local verify=${VERIFY:-0}
     if [[ -n ${BINDING_CONTEXT_PATH:-} && -r $BINDING_CONTEXT_PATH ]] \

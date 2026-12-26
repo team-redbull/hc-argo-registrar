@@ -167,6 +167,22 @@ def lab(tmp_path):
             assert not any(t in line for line in cmdlines), "a token on a command line"
 
 
+def test_in_a_pod_the_hub_gets_an_explicit_kubeconfig_from_the_service_account(lab):
+    # kubectl ignores its in-cluster config once --request-timeout is given.
+    sa = lab.tmp / "sa"
+    sa.mkdir()
+    (sa / "token").write_text("projected")
+    (sa / "ca.crt").write_text("ca")
+    envlog = lab.tmp / "env.log"
+    lab.add_cluster()
+    lab.run(extra_env={"SA_DIR": str(sa), "KUBERNETES_SERVICE_HOST": "fd00::1",
+                       "KUBERNETES_SERVICE_PORT": "443", "FAKE_ENV_LOG": str(envlog)})
+    hub_calls = [json.loads(line) for line in envlog.read_text().splitlines()]
+    hub_calls = [c for c in hub_calls if "--server" not in c["args"] and "--kubeconfig" not in c["args"]]
+    assert hub_calls and {c["KUBECONFIG"] for c in hub_calls} == {str(lab.tmp / "work" / "hub.kubeconfig")}
+    assert lab.argo_secret() is not None
+
+
 def test_config_binds_the_opt_in_label_the_secrets_and_a_schedule(tmp_path):
     env = {"PATH": os.environ["PATH"], "ARGO_NAMESPACE": ARGO, "RESYNC_CRON": "*/5 * * * *"}
     cfg = json.loads(subprocess.run(["bash", str(HOOK), "--config"], env=env, capture_output=True,
