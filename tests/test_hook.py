@@ -221,6 +221,17 @@ def test_first_registration_writes_a_working_argo_secret(lab):
     assert m[("hc_argo_registrar_token_expiry_timestamp_seconds", None)] == NOW + 7 * DAY
 
 
+def test_a_first_registration_leaves_another_argo_cds_long_lived_token_alone(lab):
+    lab.add_cluster()
+    g = lab.load()["guests"][server_of()]
+    g["objects"]["kube-system/Secret/argocd-manager-token"] = {"kind": "Secret", "metadata": {
+        "name": "argocd-manager-token", "namespace": "kube-system", "uid": "legacy"}}
+    lab.save()
+    lab.run()
+    assert lab.argo_secret() is not None
+    assert "kube-system/Secret/argocd-manager-token" in lab.guest()["objects"]
+
+
 def test_an_unchanged_cluster_costs_no_call_to_the_hosted_cluster(lab):
     lab.add_cluster()
     lab.run()

@@ -131,7 +131,15 @@ jobs:
           args=()
           for tag in "${tags[@]}"; do args+=(-t "${IMAGE,,}:$tag"); done
           docker build --build-arg VERSION="$VERSION" --build-arg COMMIT="$GITHUB_SHA" "${args[@]}" .
-          for tag in "${tags[@]}"; do docker push "${IMAGE,,}:$tag"; done
+          # A brand-new package can refuse the first manifest for a moment while GHCR
+          # links it to this repository: retry.
+          for tag in "${tags[@]}"; do
+            for attempt in 1 2 3 4 5; do
+              docker push "${IMAGE,,}:$tag" && break
+              [ "$attempt" = 5 ] && { echo "::error::cannot push ${IMAGE,,}:$tag"; exit 1; }
+              sleep $((attempt * 10))
+            done
+          done
           digest="$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE,,}:$VERSION")"
           echo "### Published" >> "$GITHUB_STEP_SUMMARY"
           echo "\`$digest\` as ${tags[*]}" >> "$GITHUB_STEP_SUMMARY"

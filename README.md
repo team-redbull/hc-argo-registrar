@@ -246,7 +246,7 @@ with a long-lived token. Switching a cluster to `mode: registrar`:
   - it relabels it as its own;
   - it drops the Job ServiceAccount's ownerReference, so pruning the Job's objects does not delete it;
   - it writes a bound token.
-- **The old token is revoked:** the Job's long-lived token Secret in the hosted cluster (`kube-system/argocd-manager-token`) is deleted.
+- **The old token is revoked:** on that takeover, and only then, the Job's long-lived token Secret in the hosted cluster (`kube-system/argocd-manager-token`) is deleted.
 
 Do not run both modes for one cluster: they would take the Secret back and forth.
 

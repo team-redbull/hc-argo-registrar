@@ -375,13 +375,16 @@ ensure() {
         log "$key: took over Secret $secret from the day1 chart's Job"
     fi
 
-    if [[ $minted == true ]]; then
-        # The day1 chart's Job gave Argo CD a long-lived token Secret: revoke it now that
-        # Argo CD holds a bound one.
+    if [[ $kind == legacy ]]; then
+        # The Secret taken over held the long-lived token the day1 chart's Job made:
+        # revoke it now that Argo CD holds a bound one. (Only on a takeover: elsewhere
+        # that token may still serve another Argo CD.)
         if guest -n kube-system get secret "$LEGACY_TOKEN_SECRET" -o name >/dev/null 2>&1; then
             guest -n kube-system delete secret "$LEGACY_TOKEN_SECRET" --ignore-not-found >/dev/null 2>&1 \
-                && log "$key: revoked the long-lived token kube-system/$LEGACY_TOKEN_SECRET"
+                && log "$key: revoked the day1 Job's long-lived token kube-system/$LEGACY_TOKEN_SECRET"
         fi
+    fi
+    if [[ $minted == true ]]; then
         log "$key: registered as $argo ($reason), token valid until $(date -u -d "@$expires" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "$expires")"
     fi
     result registered "" "$expires"
