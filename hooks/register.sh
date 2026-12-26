@@ -141,7 +141,7 @@ print_config() {
           group: "reconcile"
         }
       ],
-      schedule: [{name: "resync", crontab: $cron, group: "reconcile"}]
+      schedule: [{name: "resync", crontab: $cron}]
     }'
 }
 
@@ -450,10 +450,18 @@ reconcile() {
     rm -rf "$WORK"; mkdir -p "$WORK"
     hub_kubeconfig
 
-    local verify=${VERIFY:-0}
+    # The full check: on the schedule (outside the group, so its binding context names
+    # it) and on the first run of this container (a grouped Synchronization arrives as
+    # type Group, like any event). PID 1's start time tells one container from the next.
+    local verify=${VERIFY:-0} boot
     if [[ -n ${BINDING_CONTEXT_PATH:-} && -r $BINDING_CONTEXT_PATH ]] \
         && jq -e 'any(.[]; .binding == "resync" or .type == "Synchronization")' "$BINDING_CONTEXT_PATH" >/dev/null 2>&1; then
         verify=1
+    fi
+    boot=$(awk '{print $22}' /proc/1/stat 2>/dev/null || echo unknown)
+    if [[ ! -f $WORK.started || $(cat "$WORK.started") != "$boot" ]]; then
+        verify=1
+        printf '%s\n' "$boot" > "$WORK.started"
     fi
 
     hub get hostedclusters.hypershift.openshift.io -A -l "$OPT_IN_LABEL=true" -o json > "$WORK/hcs.json" \

@@ -191,7 +191,8 @@ def test_config_binds_the_opt_in_label_the_secrets_and_a_schedule(tmp_path):
     assert hcs["kind"] == "HostedCluster" and hcs["labelSelector"] == {"matchLabels": {"redbull.io/argo-register": "true"}}
     assert secrets["namespace"] == {"nameSelector": {"matchNames": [ARGO]}}
     assert secrets["labelSelector"]["matchLabels"] == {"app.kubernetes.io/managed-by": "hc-argo-registrar"}
-    assert cfg["schedule"] == [{"name": "resync", "crontab": "*/5 * * * *", "group": "reconcile"}]
+    # the schedule stays out of the group: its binding context must say "resync"
+    assert cfg["schedule"] == [{"name": "resync", "crontab": "*/5 * * * *"}]
     assert {b["group"] for b in cfg["kubernetes"]} == {"reconcile"}
     assert not any(b["keepFullObjectsInMemory"] for b in cfg["kubernetes"])
     # the filter keeps status churn out: it must compile and drop unrelated fields
@@ -272,6 +273,19 @@ def test_a_full_check_reapplies_the_guest_side_but_keeps_a_good_token(lab):
     assert "/ClusterRoleBinding/argocd-manager-cluster-admin" in lab.guest()["objects"]
     assert lab.token() == token
     assert not any(c[:2] == ["create", "token"] or "token" in c[:3] for c in lab.guest_calls() if "create" in c)
+
+
+def test_the_first_run_of_a_container_and_the_schedule_are_full_checks(lab):
+    lab.add_cluster()
+    p = lab.run(context=[{"binding": "reconcile", "type": "Group"}])
+    assert "(full check)" in p.stdout  # first run of this container
+    p = lab.run(context=[{"binding": "reconcile", "type": "Group"}])
+    assert "(full check)" not in p.stdout and lab.guest_calls() == []
+    p = lab.run(context=[{"binding": "resync", "type": "Schedule"}])
+    assert "(full check)" in p.stdout and lab.guest_calls()
+    (lab.tmp / "work.started").write_text("another-container\n")
+    p = lab.run(context=[{"binding": "reconcile", "type": "Group"}])
+    assert "(full check)" in p.stdout
 
 
 def test_a_token_is_replaced_past_half_its_life(lab):
