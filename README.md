@@ -64,8 +64,9 @@ being deleted:
    CA and the token.
 
 The run is cheap when nothing changed. A cluster whose Secret is current costs no call
-to the hosted cluster. The scheduled run is the full check: it re-applies the guest
-objects and tests the token, replacing it if it stopped working.
+to the hosted cluster. The scheduled run, and the first run after the pod starts, is the
+full check: it re-applies the guest objects and tests the token, replacing it if it
+stopped working.
 
 **Unregistering.** A managed Secret is deleted when its HostedCluster is gone, is being
 deleted, or no longer carries the label. If the hosted cluster is still there, the
@@ -289,6 +290,19 @@ pushes.
 1. computes the next version from the Conventional Commit subjects since the last `vX.Y.Z` tag (`feat!:` or `BREAKING CHANGE:` is major, `feat:` minor, anything else patch);
 2. tags it and creates a GitHub release;
 3. pushes `ghcr.io/team-redbull/hc-argo-registrar` as `X.Y.Z`, `X.Y`, `X` (not for 0.x), `sha-<7 chars>` and `latest`.
+
+**Tested on a real MCE** (OpenShift 5.0.6, an Agent hosted cluster, 0.1.3), opted in by
+`helm upgrade` of the cluster's day1 release (helm-charts-hostedclusters-setup, mode
+registrar), with the Secrets going to a test namespace (no OpenShift GitOps there):
+- the Secret appeared within seconds of the label;
+- its token authenticated against the hosted cluster as `argocd-manager` with full rights;
+- a deleted Secret came back within 2 s;
+- removing the label deleted the Secret, the anchor and the binding;
+- a `token-rotation` change made the old token Unauthorized at once;
+- a 12-minute token was replaced at half its life by the scheduled check.
+
+Not run on a cluster: the ACM wait, the takeover of a Job-written Secret, the Kyverno
+policy.
 
 Deploy a full version, together with the matching chart tag (`targetRevision: vX.Y.Z`,
 `image.tag: X.Y.Z`).
