@@ -1,0 +1,73 @@
+{{- /* Narrows the Role's secret writes in the Argo CD namespace to the registrar's own
+       Secrets: create and update only Secrets labelled managed-by hc-argo-registrar
+       (taking over the day1 chart's Job-written one is the one exception), delete only
+       those, never one carrying ACM's label. Reads stay as the Role allows. */}}
+{{- if .Values.kyverno.enabled }}
+{{- $sa := dict "kind" "ServiceAccount" "name" .Values.serviceAccount.name "namespace" .Release.Namespace }}
+{{- $match := dict "kinds" (list "Secret") "namespaces" (list .Values.argo.namespace) }}
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: {{ .Release.Name }}-own-secrets-only
+  labels:
+    {{- include "registrar.labels" . | nindent 4 }}
+  annotations:
+    policies.kyverno.io/title: hc-argo-registrar writes only its own Argo CD cluster Secrets
+    policies.kyverno.io/description: >-
+      The registrar may create, change and delete only Secrets it labels
+      app.kubernetes.io/managed-by=hc-argo-registrar in the Argo CD namespace, and never
+      a Secret carrying ACM's apps.open-cluster-management.io/acm-cluster label.
+spec:
+  admission: true
+  background: false
+  validationFailureAction: Enforce
+  rules:
+    - name: create-own
+      match:
+        any:
+          - resources: {{ merge (dict "operations" (list "CREATE")) $match | toJson }}
+            subjects: [{{ toJson $sa }}]
+      validate:
+        message: hc-argo-registrar may only create Secrets labelled app.kubernetes.io/managed-by=hc-argo-registrar, without ACM's label.
+        deny:
+          conditions:
+            any:
+              - key: "{{`{{ request.object.metadata.labels.\"app.kubernetes.io/managed-by\" || '' }}`}}"
+                operator: NotEquals
+                value: hc-argo-registrar
+              - key: "{{`{{ request.object.metadata.labels.\"apps.open-cluster-management.io/acm-cluster\" || '' }}`}}"
+                operator: NotEquals
+                value: ""
+    - name: update-own
+      match:
+        any:
+          - resources: {{ merge (dict "operations" (list "UPDATE")) $match | toJson }}
+            subjects: [{{ toJson $sa }}]
+      validate:
+        message: hc-argo-registrar may only change its own Secrets (or take over the day1 chart's), never ACM's.
+        deny:
+          conditions:
+            any:
+              - key: "{{`{{ request.object.metadata.labels.\"app.kubernetes.io/managed-by\" || '' }}`}}"
+                operator: NotEquals
+                value: hc-argo-registrar
+              - key: "{{`{{ request.oldObject.metadata.labels.\"app.kubernetes.io/managed-by\" || '' }}`}}"
+                operator: AnyNotIn
+                value: [hc-argo-registrar, hostedclusters-setup]
+              - key: "{{`{{ request.oldObject.metadata.labels.\"apps.open-cluster-management.io/acm-cluster\" || '' }}`}}"
+                operator: NotEquals
+                value: ""
+    - name: delete-own
+      match:
+        any:
+          - resources: {{ merge (dict "operations" (list "DELETE")) $match | toJson }}
+            subjects: [{{ toJson $sa }}]
+      validate:
+        message: hc-argo-registrar may only delete its own Secrets.
+        deny:
+          conditions:
+            any:
+              - key: "{{`{{ request.oldObject.metadata.labels.\"app.kubernetes.io/managed-by\" || '' }}`}}"
+                operator: NotEquals
+                value: hc-argo-registrar
+{{- end }}

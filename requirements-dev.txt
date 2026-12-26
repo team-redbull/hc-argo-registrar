@@ -1,0 +1,4 @@
+# Test-only dependencies; the image and the chart need none of them.
+pytest==8.3.5
+PyYAML==6.0.3
+ruff==0.14.10

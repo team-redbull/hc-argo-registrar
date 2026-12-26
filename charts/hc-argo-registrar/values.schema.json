@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string"},
+        "digest": {"type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$"},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "imagePullSecrets": {"type": "array"},
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"name": {"type": "string", "minLength": 1}}
+    },
+    "argo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace"],
+      "properties": {"namespace": {"type": "string", "minLength": 1}}
+    },
+    "optInLabel": {"type": "string", "minLength": 1},
+    "resyncCron": {"type": "string", "minLength": 9},
+    "tokenDuration": {"type": "string", "pattern": "^[1-9][0-9]*[hms]$"},
+    "clusterTimeoutSeconds": {"type": "integer", "minimum": 10},
+    "requestTimeout": {"type": "string", "pattern": "^[1-9][0-9]*[ms]$"},
+    "guest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "clusterRole": {"type": "string", "minLength": 1},
+        "rules": {"type": "array", "items": {"type": "object"}}
+      }
+    },
+    "secretLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "rbac": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"readAllSecrets": {"type": "boolean"}}
+    },
+    "kyverno": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"enabled": {"type": "boolean"}}
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"service": {"type": "boolean"}}
+    },
+    "logLevel": {"enum": ["debug", "info", "error"]},
+    "resources": {"type": "object"},
+    "podAnnotations": {"type": "object"},
+    "podLabels": {"type": "object"},
+    "nodeSelector": {"type": "object"},
+    "tolerations": {"type": "array"},
+    "affinity": {"type": "object"}
+  }
+}

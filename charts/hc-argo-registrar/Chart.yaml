@@ -1,0 +1,10 @@
+apiVersion: v2
+name: hc-argo-registrar
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.27.0-0"
+description: Registers an MCE's opted-in HostedClusters in its Argo CD, without ACM (one shell-operator per MCE)
+home: https://github.com/team-redbull/hc-argo-registrar
+sources:
+  - https://github.com/team-redbull/hc-argo-registrar

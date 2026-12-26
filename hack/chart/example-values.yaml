@@ -1,0 +1,9 @@
+# An MCE whose day2 Argo CD runs in openshift-gitops, with the registrar's image from a
+# mirror registry. Illustrative names only.
+image:
+  repository: registry.example.internal:5000/team-redbull/hc-argo-registrar
+  tag: 0.1.0
+argo:
+  namespace: openshift-gitops
+secretLabels:
+  day2.gitops/mce: example-mce

@@ -1,0 +1,14 @@
+{{- if .Values.metrics.service }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registrar.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "registrar.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: metrics, port: 9115, targetPort: metrics}
+{{- end }}

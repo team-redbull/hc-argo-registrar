@@ -1,0 +1,12 @@
+{{- /* What the hook reads besides its environment: the guest role's rules and the
+       labels for every Argo CD Secret, as JSON. */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registrar.labels" . | nindent 4 }}
+data:
+  guest-rules.json: {{ .Values.guest.rules | default list | toJson | quote }}
+  secret-labels.json: {{ .Values.secretLabels | default dict | toJson | quote }}

@@ -1,0 +1,86 @@
+{{- /* One replica, Recreate: shell-operator has no leader election, and two would race
+       on the same Secrets. A gap during a rollout costs nothing: Argo CD keeps using
+       the Secrets, and tokens outlive the gap by days. */}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registrar.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "registrar.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- toYaml (merge (include "registrar.labels" . | fromYaml) .Values.podLabels) | nindent 8 }}
+      annotations:
+        {{- toYaml (merge (dict "checksum/config" (include (print $.Template.BasePath "/configmap.yaml") . | sha256sum)) .Values.podAnnotations) | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: registrar
+          image: {{ include "registrar.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - {name: ARGO_NAMESPACE, value: {{ .Values.argo.namespace | quote }}}
+            - {name: OPT_IN_LABEL, value: {{ .Values.optInLabel | quote }}}
+            - {name: RESYNC_CRON, value: {{ .Values.resyncCron | quote }}}
+            - {name: TOKEN_DURATION, value: {{ .Values.tokenDuration | quote }}}
+            - {name: CLUSTER_TIMEOUT_SECONDS, value: {{ .Values.clusterTimeoutSeconds | toString | quote }}}
+            - {name: REQUEST_TIMEOUT, value: {{ .Values.requestTimeout | quote }}}
+            - {name: GUEST_CLUSTER_ROLE, value: {{ .Values.guest.clusterRole | quote }}}
+            - {name: CONFIG_DIR, value: /etc/hc-argo-registrar}
+            {{- /* Everything writable is the memory-backed /tmp: admin kubeconfigs and
+                   tokens never touch a disk. kubectl caches discovery under $HOME. */}}
+            - {name: WORK, value: /tmp/hc-argo-registrar}
+            - {name: HOME, value: /tmp}
+            - {name: SHELL_OPERATOR_TMP_DIR, value: /tmp/shell-operator}
+            - {name: DEBUG_UNIX_SOCKET, value: /tmp/shell-operator-debug.socket}
+            - {name: LOG_LEVEL, value: {{ .Values.logLevel | quote }}}
+          ports:
+            - {name: metrics, containerPort: 9115}
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: {{ toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: config, mountPath: /etc/hc-argo-registrar, readOnly: true}
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}

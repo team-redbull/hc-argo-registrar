@@ -1,0 +1,17 @@
+# Argo CD gets a read-mostly role of its own in every hosted cluster instead of
+# cluster-admin, the writes are narrowed by Kyverno, and metrics get a Service.
+image:
+  repository: registry.example.internal:5000/team-redbull/hc-argo-registrar
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+argo:
+  namespace: gitops-redbull
+guest:
+  clusterRole: argocd-manager-guardrail
+  rules:
+    - apiGroups: ["*"]
+      resources: ["*"]
+      verbs: [get, list, watch]
+kyverno:
+  enabled: true
+metrics:
+  service: true

@@ -1,0 +1,13 @@
+# Applied on every MCE. Per env: values-<env>.yaml; per MCE: values-<mce>.yaml (next to
+# this file, never under an MCE's in-cluster/ folder: the defaults/mces XOR rule).
+image:
+  # Where the disconnected network mirrors ghcr.io/team-redbull/hc-argo-registrar.
+  repository: registry.example.internal:5000/team-redbull/hc-argo-registrar
+  tag: 0.1.0
+argo:
+  # The namespace of the Argo CD instance that syncs day2 onto this MCE's hosted
+  # clusters: its cluster Secrets go here.
+  namespace: openshift-gitops
+# Labels on every cluster Secret, for ApplicationSet cluster generators that select by
+# label (ACM used to copy the ManagedCluster's labels). day2's clusters: {} needs none.
+secretLabels: {}

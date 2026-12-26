@@ -1,0 +1,83 @@
+# hc-argo-registrar: one per MCE, on the MCE itself. README.md explains every value.
+
+image:
+  repository: ghcr.io/team-redbull/hc-argo-registrar
+  # Default: the chart's appVersion. Pin a released version (X.Y.Z), or a digest,
+  # which wins over the tag.
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# The ServiceAccount the registrar runs as. The day1 chart (hostedclusters-setup,
+# argoRegistration.mode: registrar) grants exactly this name and the release namespace
+# get on each opted-in cluster's admin kubeconfig: keep the two in step.
+serviceAccount:
+  name: hc-argo-registrar
+
+argo:
+  # The Argo CD instance whose cluster Secrets the registrar writes: the one that
+  # syncs day2 onto this MCE's hosted clusters.
+  namespace: openshift-gitops
+
+# The label that opts a HostedCluster in ("true"). The day1 chart sets it.
+optInLabel: redbull.io/argo-register
+
+# A full check of every cluster: guest objects re-applied, tokens tested. Events
+# (opt-in, Available, a deleted Secret) start a run at once regardless.
+resyncCron: "*/10 * * * *"
+
+# How long each Argo CD token lives; it is replaced once past half of that, so the
+# registrar may be down for half this long before Argo CD loses a cluster. The hosted
+# API server may cap it (service-account-max-token-expiration); the real expiry is
+# read from the token.
+tokenDuration: 168h
+
+# Per cluster: everything one registration does, and each API request.
+clusterTimeoutSeconds: 120
+requestTimeout: 20s
+
+guest:
+  # What Argo CD may do in each hosted cluster: the ClusterRole bound to
+  # kube-system/argocd-manager there. A HostedCluster can name another one
+  # (annotation redbull.io/argo-cluster-role).
+  clusterRole: cluster-admin
+  # With rules, the registrar creates that ClusterRole in every hosted cluster first;
+  # clusterRole must then be a name of your own, not cluster-admin or system:*.
+  rules: []
+
+# Labels on every Argo CD cluster Secret this registrar writes, for ApplicationSet
+# cluster generators (a HostedCluster adds its own: redbull.io/argo-secret-labels).
+secretLabels: {}
+
+rbac:
+  # false: the registrar reads only the admin kubeconfigs the day1 chart grants it, one
+  # Role per opted-in cluster. true: a ClusterRole to get every Secret on the MCE, for
+  # hosted clusters created some other way. Prefer false.
+  readAllSecrets: false
+
+# A Kyverno ClusterPolicy that lets this ServiceAccount create, change and delete only
+# the Secrets it labels as its own in argo.namespace (never ACM's, never anyone
+# else's). Needs Kyverno.
+kyverno:
+  enabled: false
+
+metrics:
+  # A Service for shell-operator's metrics (port 9115), hook metrics included.
+  service: false
+
+logLevel: info
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
