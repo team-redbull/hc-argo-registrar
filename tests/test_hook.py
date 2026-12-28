@@ -547,7 +547,7 @@ def test_no_access_to_the_admin_kubeconfig_is_explained(lab):
     lab.load()["hub_fail"] = ["openshift-hc1-admin-kubeconfig"]
     lab.save()
     p = lab.run()
-    assert "does the day1 chart grant this ServiceAccount get on it?" in p.stdout
+    assert "the chart's ClusterRole grants this ServiceAccount get on it" in p.stdout
 
 
 def test_a_failed_list_deletes_nothing_and_fails_the_run(lab):

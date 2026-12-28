@@ -10,8 +10,7 @@
 #
 # For each Available HostedCluster that is not being deleted:
 #
-#   1. reads its admin kubeconfig (status.kubeconfig) on the MCE: the day1 chart grants
-#      this ServiceAccount get on that one Secret
+#   1. reads its admin kubeconfig (status.kubeconfig) on the MCE
 #   2. in the hosted cluster, server-side applies kube-system/argocd-manager, an anchor
 #      Secret its tokens are bound to, and a ClusterRoleBinding to the configured role
 #   3. mints a bound token (TokenRequest, TOKEN_DURATION) and checks it authenticates
@@ -297,7 +296,7 @@ ensure() {
     # 1. the admin kubeconfig
     local b64
     b64=$(hub -n "$ns" get secret "$kubeconfig" -o jsonpath='{.data.kubeconfig}' 2>&1) \
-        || fail "cannot read Secret $ns/$kubeconfig (does the day1 chart grant this ServiceAccount get on it?): $(printf '%s' "$b64" | head -1)"
+        || fail "cannot read Secret $ns/$kubeconfig (the chart's ClusterRole grants this ServiceAccount get on it): $(printf '%s' "$b64" | head -1)"
     printf '%s' "$b64" | base64 -d > "$DIR/admin.kubeconfig" 2>/dev/null \
         || fail "Secret $ns/$kubeconfig holds no valid kubeconfig"
     unset b64

@@ -7,9 +7,8 @@ so day2 Applications can target it by name (`destination.name: ocp4-<cluster>`).
 It is one small pod per MCE: [shell-operator](https://github.com/flant/shell-operator)
 running one bash hook, [`hooks/register.sh`](hooks/register.sh). The day1 chart
 ([hostedclusters-setup](https://github.com/team-redbull/helm-charts-hostedclusters-setup),
-`argoRegistration.mode: registrar`) opts each cluster in and grants the registrar
-access to that cluster's admin kubeconfig. Nothing runs in the hosted clusters, which
-have no Argo CD of their own.
+`argoRegistration.mode: registrar`) opts each cluster in with a label. Nothing runs in
+the hosted clusters, which have no Argo CD of their own.
 
 - [How it works](#how-it-works)
 - [The opt-in contract](#the-opt-in-contract)
@@ -29,7 +28,7 @@ MCE hub
  ├─ hcp-<c>/HostedCluster openshift-<c>           (day1 chart)
  │    label      redbull.io/argo-register: "true"
  │    annotation redbull.io/argo-cluster-name: ocp4-<c>
- ├─ hcp-<c>/Role: get openshift-<c>-admin-kubeconfig  -> hc-argo-registrar   (day1 chart)
+ │    Secret     openshift-<c>-admin-kubeconfig     (HyperShift)
  │
  ├─ hc-argo-registrar/Deployment (1 pod: shell-operator + hooks/register.sh)
  │    watches HostedClusters with the label, its own Secrets, and a 10-minute schedule
@@ -179,7 +178,7 @@ make every registration fail are refused at render time (`registrar.validate` in
 | Value | Default | |
 |---|---|---|
 | `image.repository`, `image.tag`, `image.digest` | GHCR, the appVersion, none | a digest wins over the tag |
-| `serviceAccount.name` | `hc-argo-registrar` | the day1 chart grants this name |
+| `serviceAccount.name` | `hc-argo-registrar` | |
 | `argo.namespace` | `openshift-gitops` | where the cluster Secrets go |
 | `optInLabel` | `redbull.io/argo-register` | |
 | `resyncCron` | `*/10 * * * *` | the full check |
@@ -187,20 +186,21 @@ make every registration fail are refused at render time (`registrar.validate` in
 | `clusterTimeoutSeconds`, `requestTimeout` | `120`, `20s` | per cluster, per request |
 | `guest.clusterRole`, `guest.rules` | `cluster-admin`, none | with rules, a role of your own created in every hosted cluster |
 | `secretLabels` | none | on every Secret |
-| `rbac.readAllSecrets` | `false` | `true` reads every Secret on the MCE, for clusters the day1 chart did not create |
 | `kyverno.enabled` | `false` | a ClusterPolicy narrowing writes to its own Secrets |
 | `metrics.service` | `false` | a Service on port 9115 |
 
 ## Security model
 
-- **The admin kubeconfigs never leave the pod.** Each is read through a Role naming that one Secret (from the day1 chart). It lives only in memory (`/tmp` is a memory-backed emptyDir) and is used only to create Argo CD's own identity.
+- **The admin kubeconfigs never leave the pod.** Each lives only in memory (`/tmp` is a memory-backed emptyDir) and is used only to create Argo CD's own identity.
 - **Argo CD gets a dedicated, bound token** for `kube-system/argocd-manager`, bound to `guest.clusterRole`. It sits in the cluster Secret and nowhere else: never in a log, never on a command line.
 - **What the registrar's ServiceAccount may do on the MCE:**
   - get, list and watch HostedClusters;
-  - get each opted-in cluster's admin kubeconfig (granted per cluster);
+  - get any Secret, in every namespace;
   - in `argo.namespace`, every verb on Secrets.
 
-  The Secrets grant is the broad one. Listing is how it finds its own Secrets and the ones that would clash with them, and `create` cannot be narrowed to a name. So it can read the other Secrets in the Argo CD namespace, as ACM's controller could. `kyverno.enabled` narrows its writes:
+  **Get on every Secret is the broad one**, and it includes pull secrets and BMC passwords. The admin kubeconfigs are in one namespace per hosted cluster and RBAC has no name patterns, so the alternative is a Role and a RoleBinding for each cluster. There is no list outside `argo.namespace`: a Secret can be read only by its exact name. Whoever can run a pod or `exec` in the registrar's namespace has this access too, so give nobody else rights there. Whoever installs the chart, Argo CD's controller included, must hold these rights itself, or Kubernetes refuses the ClusterRole.
+
+  In `argo.namespace`, listing is how it finds its own Secrets and the ones that would clash with them, and `create` cannot be narrowed to a name. So it can read the other Secrets in the Argo CD namespace, as ACM's controller could. `kyverno.enabled` narrows its writes:
   - it may create, change and delete only Secrets labelled `app.kubernetes.io/managed-by: hc-argo-registrar`;
   - never one carrying ACM's label.
 - **The pod is restricted:**
@@ -256,7 +256,7 @@ Do not run both modes for one cluster: they would take the Secret back and forth
 | Log line | Meaning, fix |
 |---|---|
 | `waiting for the hosted control plane to be Available` | normal while a cluster comes up |
-| `cannot read Secret hcp-<c>/<name>-admin-kubeconfig (does the day1 chart grant ...)` | the cluster's Application has no `argoRegistration` in mode `registrar`, or `serviceAccount.name` / namespace differ from the day1 chart's. Or set `rbac.readAllSecrets` |
+| `cannot read Secret hcp-<c>/<name>-admin-kubeconfig (...)` | the Secret is not there, or the chart's ClusterRole or ClusterRoleBinding is missing on the MCE |
 | `waiting: another cluster Secret registers <name>: <secret>` | ACM's (remove the GitOpsCluster) or someone else's Secret for the same name |
 | `waiting: Secret cluster-<name> exists and was not written by ...` | delete or rename that Secret; the registrar never overwrites it |
 | `not registered: ...` | an invalid annotation; the message names it |

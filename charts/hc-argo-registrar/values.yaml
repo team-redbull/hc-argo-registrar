@@ -10,9 +10,8 @@ image:
 
 imagePullSecrets: []
 
-# The ServiceAccount the registrar runs as. The day1 chart (hostedclusters-setup,
-# argoRegistration.mode: registrar) grants exactly this name and the release namespace
-# get on each opted-in cluster's admin kubeconfig: keep the two in step.
+# The ServiceAccount the registrar runs as. It may get every Secret on the MCE
+# (templates/rbac.yaml): let nobody else use this namespace.
 serviceAccount:
   name: hc-argo-registrar
 
@@ -50,12 +49,6 @@ guest:
 # Labels on every Argo CD cluster Secret this registrar writes, for ApplicationSet
 # cluster generators (a HostedCluster adds its own: redbull.io/argo-secret-labels).
 secretLabels: {}
-
-rbac:
-  # false: the registrar reads only the admin kubeconfigs the day1 chart grants it, one
-  # Role per opted-in cluster. true: a ClusterRole to get every Secret on the MCE, for
-  # hosted clusters created some other way. Prefer false.
-  readAllSecrets: false
 
 # A Kyverno ClusterPolicy that lets this ServiceAccount create, change and delete only
 # the Secrets it labels as its own in argo.namespace (never ACM's, never anyone

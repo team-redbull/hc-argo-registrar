@@ -90,7 +90,8 @@ def test_rbac_is_only_what_the_readme_says():
     docs = render()
     cr = get(docs, "ClusterRole")
     assert cr["rules"] == [{"apiGroups": ["hypershift.openshift.io"], "resources": ["hostedclusters"],
-                            "verbs": ["get", "list", "watch"]}]
+                            "verbs": ["get", "list", "watch"]},
+                           {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get"]}]
     role = get(docs, "Role")
     assert role["metadata"]["namespace"] == "openshift-gitops"
     assert role["rules"] == [{"apiGroups": [""], "resources": ["secrets"],
@@ -98,8 +99,6 @@ def test_rbac_is_only_what_the_readme_says():
     for b in (get(docs, "ClusterRoleBinding"), get(docs, "RoleBinding")):
         assert b["subjects"] == [{"kind": "ServiceAccount", "name": "hc-argo-registrar", "namespace": NS}]
     assert get(docs, "ServiceAccount")["metadata"]["name"] == "hc-argo-registrar"
-    wide = render("example", "rbac.readAllSecrets=true")
-    assert {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get"]} in get(wide, "ClusterRole")["rules"]
     assert not any(d["kind"] in ("ClusterPolicy", "Service") for d in docs)
 
 
