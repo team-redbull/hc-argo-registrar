@@ -15,6 +15,8 @@ the hosted clusters, which have no Argo CD of their own.
 - [When a cluster is registered, and when it is removed](#when-a-cluster-is-registered-and-when-it-is-removed)
 - [shell-operator: how it works, and why we use it](docs/shell-operator.md)
 - [The opt-in contract](#the-opt-in-contract)
+- [What Argo CD may do in a hosted cluster](#what-argo-cd-may-do-in-a-hosted-cluster)
+- [If someone deletes the registrar's objects in a hosted cluster](#if-someone-deletes-the-registrars-objects-in-a-hosted-cluster)
 - [Install as a day2 default of the MCEs](#install-as-a-day2-default-of-the-mces)
 - [Values](#values)
 - [Security model](#security-model)
@@ -149,6 +151,62 @@ registration, and the error is logged on every run.
 HyperShift keeps labels and annotations on the HostedCluster as written, so they cause
 no OutOfSync in the day1 Application.
 
+## What Argo CD may do in a hosted cluster
+
+Argo CD works there as the ServiceAccount `kube-system/argocd-manager`. Its permissions
+are **one ClusterRole**, `cluster-admin` by default. Choose another at either level:
+
+| | For every cluster of the MCE | For one cluster |
+|---|---|---|
+| Where | this chart's `values.yaml` | the cluster's day1 file |
+| Which ClusterRole | `guest.clusterRole` | `argoRegistration.clusterRole` |
+| Its rules | `guest.rules` | `argoRegistration.clusterRoleRules` |
+
+One cluster's setting wins over the MCE's, with one exception: day1 does not write
+`cluster-admin`, its default. To raise one cluster to it on an MCE with a narrower role, set
+the annotation `redbull.io/argo-cluster-role: cluster-admin` on its HostedCluster.
+
+**A role of your own, created by the registrar.** With rules, it creates the ClusterRole in
+the hosted cluster and keeps it as written:
+
+```yaml
+guest:
+  clusterRole: argocd-manager-limited      # not cluster-admin or system:*, which are refused
+  rules:
+    - {apiGroups: ["*"], resources: ["*"], verbs: [get, list, watch]}
+    - {apiGroups: [apps], resources: [deployments, statefulsets], verbs: ["*"]}
+```
+
+**A role that already exists there.** Give only its name, without rules. The registrar binds
+it and never creates it: if it does not exist, Argo CD logs in but may do nothing.
+
+**When you change the role,** the next run binds the new one and removes the old binding, so
+less really means less. The token stays the same. An old ClusterRole the registrar had
+created stays behind, bound to nobody.
+
+**Before you go below `cluster-admin`:**
+- Argo CD watches every kind of object in the cluster. If the role cannot read them all, set [`resource.respectRBAC`](https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/) in Argo CD, or its sync fails.
+- To install Cilium or an operator, Argo CD creates CRDs and ClusterRoles. Kubernetes lets it grant only what it holds itself, so those clusters need close to `cluster-admin`.
+- The rules apply to the whole cluster. Rights in some namespaces only are not supported.
+
+## If someone deletes the registrar's objects in a hosted cluster
+
+Nothing in the hosted cluster is watched. The **full check, every 10 minutes**
+(`resyncCron`), puts back what is missing:
+
+| Deleted in the hosted cluster | Until the full check | The full check |
+|---|---|---|
+| ServiceAccount `kube-system/argocd-manager` | its tokens stop working within seconds: Argo CD is locked out | creates it again, with a new token |
+| Secret `kube-system/argocd-manager-token-anchor` | the same: every token is bound to it | creates it again, with a new token |
+| ClusterRoleBinding `argocd-manager-<role>` | Argo CD logs in, but everything is forbidden | creates it again, same token |
+| ClusterRole made from your rules | the same | creates it again, same token |
+| ClusterRole that you made yourself (no rules) | the same | **does not create it**: put it back yourself |
+
+- **Workloads keep running.** Argo CD cannot sync the cluster meanwhile, and deletes nothing there.
+- **Edits are undone too:** changed rules or subjects are written back.
+- **To repair it now,** restart the registrar: `oc -n hc-argo-registrar rollout restart deploy/hc-argo-registrar`.
+- **To remove Argo CD's access for good,** do not delete these objects. Remove the cluster's opt-in label (day1: `argoRegistration.enabled: false`).
+
 ## Install as a day2 default of the MCEs
 
 The registrar runs on every MCE, so it belongs in the day2 sigs repo under
@@ -219,7 +277,7 @@ make every registration fail are refused at render time (`registrar.validate` in
 | `resyncCron` | `*/10 * * * *` | the full check |
 | `tokenDuration` | `168h` | replaced at half-life |
 | `clusterTimeoutSeconds`, `requestTimeout` | `120`, `20s` | per cluster, per request |
-| `guest.clusterRole`, `guest.rules` | `cluster-admin`, none | with rules, a role of your own created in every hosted cluster |
+| `guest.clusterRole`, `guest.rules` | `cluster-admin`, none | [what Argo CD may do](#what-argo-cd-may-do-in-a-hosted-cluster) in every hosted cluster |
 | `secretLabels` | none | on every Secret |
 | `kyverno.enabled` | `false` | a ClusterPolicy narrowing writes to its own Secrets |
 | `metrics.service` | `false` | a Service on port 9115 |

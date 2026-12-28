@@ -511,6 +511,36 @@ def test_a_custom_role_with_rules_replaces_the_previous_binding(lab):
     assert lab.token() == token  # a role change needs no new token
 
 
+@pytest.mark.parametrize("deleted, new_token", [
+    ("kube-system/ServiceAccount/argocd-manager", True),
+    ("kube-system/Secret/argocd-manager-token-anchor", True),
+    ("/ClusterRoleBinding/argocd-manager-argocd-guardrail", False),
+    ("/ClusterRole/argocd-guardrail", False),
+])
+def test_what_is_deleted_in_the_hosted_cluster_comes_back_on_the_full_check(lab, deleted, new_token):
+    rules = [{"apiGroups": ["*"], "resources": ["*"], "verbs": ["get", "list", "watch"]}]
+    lab.add_cluster(annotations={"redbull.io/argo-cluster-role": "argocd-guardrail",
+                                 "redbull.io/argo-cluster-role-rules": json.dumps(rules)})
+    lab.run()
+    token = lab.token()
+    del lab.load()["guests"][server_of()]["objects"][deleted]
+    lab.save()
+    lab.run()  # nothing on the MCE changed: not noticed yet
+    assert deleted not in lab.guest()["objects"]
+    lab.run(context=[{"binding": "resync", "type": "Schedule"}])
+    assert deleted in lab.guest()["objects"]
+    assert (lab.token() != token) == new_token
+    p = lab.run(verify=True)  # and the result is stable
+    assert "registered as" not in p.stdout
+
+
+def test_an_existing_role_is_bound_but_never_created(lab):
+    lab.add_cluster(annotations={"redbull.io/argo-cluster-role": "my-role"})
+    lab.run()
+    assert "/ClusterRoleBinding/argocd-manager-my-role" in lab.guest()["objects"]
+    assert "/ClusterRole/my-role" not in lab.guest()["objects"]
+
+
 def test_registrar_wide_rules_and_labels(lab):
     (lab.tmp / "config" / "guest-rules.json").write_text(json.dumps([{"apiGroups": [""], "resources": ["pods"], "verbs": ["get"]}]))
     (lab.tmp / "config" / "secret-labels.json").write_text(json.dumps({"mce": "a"}))
