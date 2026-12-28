@@ -77,6 +77,8 @@ def test_the_hook_gets_its_configuration():
     assert e["ARGO_CLUSTER_NAME_PREFIX"] == "ocp4-"
     assert e["TOKEN_DURATION"] == "24h" and e["RESYNC_CRON"] == "*/5 * * * *"
     assert e["GUEST_CLUSTER_ROLE"] == "cluster-admin"
+    assert env(render("example", "argo.clusterNamePrefix="))["ARGO_CLUSTER_NAME_PREFIX"] == ""
+    assert "ARGO_CLUSTER_NAME_PREFIX" not in env(render("example", "argo.clusterNamePrefix=null"))
     cm = get(docs, "ConfigMap")
     assert json.loads(cm["data"]["guest-rules.json"]) == []
     assert json.loads(cm["data"]["secret-labels.json"]) == {"day2.gitops/mce": "example-mce"}

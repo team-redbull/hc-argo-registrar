@@ -337,8 +337,11 @@ registrar), with the Secrets going to a test namespace (no OpenShift GitOps ther
 - a 12-minute token was replaced at half its life by the scheduled check.
 
 Not run on a cluster: the ACM wait, the takeover of a Job-written Secret, the Kyverno
-policy; and, new in 0.2.0, the ClusterRole for every Secret, the name taken from the
-HostedCluster, and renames.
+policy, and Argo CD installing Cilium into a cluster without nodes.
+
+**0.2.0 before its release, on the same MCE:** the upgrade from 0.1.4 kept the token; the
+name taken from the HostedCluster; a rename and back, the new token still good on the next
+full check.
 
 Deploy a full version, together with the matching chart tag (`targetRevision: vX.Y.Z`,
 `image.tag: X.Y.Z`).

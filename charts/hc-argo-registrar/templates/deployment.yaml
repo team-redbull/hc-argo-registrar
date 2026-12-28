@@ -45,7 +45,11 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           env:
             - {name: ARGO_NAMESPACE, value: {{ .Values.argo.namespace | quote }}}
+            {{- /* Absent after helm upgrade --reuse-values from an older chart: then the
+                   hook's own default, never an empty prefix, which would rename every cluster. */}}
+            {{- if hasKey .Values.argo "clusterNamePrefix" }}
             - {name: ARGO_CLUSTER_NAME_PREFIX, value: {{ .Values.argo.clusterNamePrefix | quote }}}
+            {{- end }}
             - {name: OPT_IN_LABEL, value: {{ .Values.optInLabel | quote }}}
             - {name: RESYNC_CRON, value: {{ .Values.resyncCron | quote }}}
             - {name: TOKEN_DURATION, value: {{ .Values.tokenDuration | quote }}}
