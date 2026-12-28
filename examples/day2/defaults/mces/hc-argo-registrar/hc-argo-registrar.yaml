@@ -6,7 +6,7 @@ projectNamespace: hc-argo-registrar
 # team-redbull/hc-argo-registrar; the chart is in the repo, like herzi's.
 repourl: https://gitlab.example.internal/redbull/helm-charts/hc-argo-registrar.git
 # A release tag, kept in step with image.tag in values.yaml (vX.Y.Z <-> X.Y.Z).
-targetRevision: v0.1.0
+targetRevision: v0.2.0
 path: charts/hc-argo-registrar
 syncPolicy:
   automated:

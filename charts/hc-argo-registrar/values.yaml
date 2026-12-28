@@ -19,6 +19,10 @@ argo:
   # The Argo CD instance whose cluster Secrets the registrar writes: the one that
   # syncs day2 onto this MCE's hosted clusters.
   namespace: openshift-gitops
+  # A cluster's name in Argo CD (destination.name) comes from its HostedCluster:
+  # openshift-<c> becomes <clusterNamePrefix><c>. The annotation
+  # redbull.io/argo-cluster-name overrides it for one cluster.
+  clusterNamePrefix: ocp4-
 
 # The label that opts a HostedCluster in ("true"). The day1 chart sets it.
 optInLabel: redbull.io/argo-register

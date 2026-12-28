@@ -19,7 +19,9 @@
 #
 # A token is replaced once past half its life, so Argo CD never holds an expired one
 # while the registrar runs. Managed Secrets whose HostedCluster is gone, being deleted
-# or no longer labelled are deleted.
+# or no longer labelled are deleted. Available is only waited for before the first
+# registration: a cluster that turns unavailable or Unknown keeps its Secret, and a
+# renamed one keeps the old Secret until the new one is written.
 #
 # Never touched: a Secret carrying ACM's label, or any cluster Secret this hook did not
 # write (the day1 chart's own Job-written Secret is taken over, ACM's never). While
@@ -36,6 +38,7 @@ set -Eeuo pipefail
 
 ARGO_NAMESPACE=${ARGO_NAMESPACE:-}
 OPT_IN_LABEL=${OPT_IN_LABEL:-redbull.io/argo-register}
+ARGO_CLUSTER_NAME_PREFIX=${ARGO_CLUSTER_NAME_PREFIX-ocp4-}  # may be empty
 RESYNC_CRON=${RESYNC_CRON:-"*/10 * * * *"}
 TOKEN_DURATION=${TOKEN_DURATION:-168h}
 CLUSTER_TIMEOUT_SECONDS=${CLUSTER_TIMEOUT_SECONDS:-120}
@@ -150,7 +153,8 @@ print_config() {
 
 # Inputs: $hcs (HostedClusterList), $secrets (the cluster Secrets in ARGO_NAMESPACE),
 # $role, $rules (registrar-wide guest role and its rules, [] = an existing role),
-# $labels (registrar-wide Secret labels). Output: {clusters: [...], orphans: [...]}.
+# $labels (registrar-wide Secret labels), $prefix (of the Argo CD names). Output: {clusters: [...], orphans: [...]}; an
+# orphan is renamed when its HostedCluster is still opted in, under another Argo CD name.
 # shellcheck disable=SC2016  # a jq program, not shell
 PLAN_JQ='
 def ann($k): (.metadata.annotations // {})[$k] // "";
@@ -170,7 +174,9 @@ def dnsname: test("^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$") and length <= 200;
   }] as $sec
 | [($hcs.items // [])[] |
     .metadata.namespace as $ns | .metadata.name as $n
-    | (ann("redbull.io/argo-cluster-name") | if . == "" then $n else . end) as $argo
+    # HostedCluster openshift-<c> is <prefix><c> in Argo CD, unless its annotation says otherwise.
+    | ($n | ltrimstr("openshift-") | if startswith($prefix) then . else $prefix + . end) as $derived
+    | (ann("redbull.io/argo-cluster-name") | if . == "" then $derived else . end) as $argo
     | (ann("redbull.io/argo-cluster-role") | if . == "" then $role else . end) as $r
     | json_ann("redbull.io/argo-cluster-role-rules"; (if $r == $role then $rules else [] end)) as $ru
     | json_ann("redbull.io/argo-secret-labels"; {}) as $sl
@@ -231,12 +237,14 @@ def dnsname: test("^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$") and length <= 200;
         | .name]
   ] as $planned
 | ([$planned[] | select((.deleting | not) and (.argoName | dnsname)) | .secretName]) as $keep
+| ([$planned[] | select(.deleting | not) | .key]) as $optedIn
 | {
     clusters: $planned,
     orphans: [$sec[]
       | select(.labels["app.kubernetes.io/managed-by"] == $manager and (.labels[$acm] // "") == "")
       | select(.name | IN($keep[]) | not)
-      | {secretName: .name, hostedCluster: (.annotations["\($p)/hosted-cluster"] // ""), argoName: .dataName}]
+      | {secretName: .name, hostedCluster: (.annotations["\($p)/hosted-cluster"] // ""), argoName: .dataName}
+      | .renamed = (.hostedCluster | IN($optedIn[]))]
   }
 '
 
@@ -473,6 +481,7 @@ reconcile() {
     [[ -s $CONFIG_DIR/secret-labels.json ]] && labels=$(jq -c . "$CONFIG_DIR/secret-labels.json")
     jq -n --slurpfile hcs "$WORK/hcs.json" --slurpfile secrets "$WORK/secrets.json" \
         --arg role "$GUEST_CLUSTER_ROLE" --argjson rules "$rules" --argjson labels "$labels" \
+        --arg prefix "$ARGO_CLUSTER_NAME_PREFIX" \
         --arg manager "$MANAGER" --arg acm "$ACM_LABEL" --arg p "$P" \
         "\$hcs[0] as \$hcs | \$secrets[0] as \$secrets | $PLAN_JQ" > "$WORK/plan.json" \
         || die "cannot compute the plan"
@@ -480,7 +489,8 @@ reconcile() {
     local t n i c key status reason
     t=$(now)
     n=$(jq '.clusters | length' "$WORK/plan.json")
-    local registered=0 waiting=0 errors=0 pending=0
+    local registered=0 waiting=0 errors=0 pending=0 unregistered=0
+    : > "$WORK/registered"
     for (( i = 0; i < n; i++ )); do
         c=$(jq -c ".clusters[$i]" "$WORK/plan.json")
         key=$(jq -r .key <<<"$c")
@@ -530,7 +540,8 @@ reconcile() {
             [[ $status == registered ]] && metric hc_argo_registrar_token_expiry_timestamp_seconds "$expires" "$labels_json"
         fi
         case $status in
-            registered) registered=$((registered + 1)) ;; waiting) waiting=$((waiting + 1)) ;;
+            registered) registered=$((registered + 1)); printf '%s\n' "$key" >> "$WORK/registered" ;;
+            waiting) waiting=$((waiting + 1)) ;;
             pending) pending=$((pending + 1)) ;; *) errors=$((errors + 1)) ;;
         esac
         for s in registered waiting pending error; do
@@ -539,14 +550,22 @@ reconcile() {
         done
     done
 
-    # Orphans: managed Secrets whose HostedCluster is gone, being deleted, or opted out.
-    local m o sname
+    # Orphans: managed Secrets whose HostedCluster is gone, being deleted, or opted out;
+    # or renamed, whose old Secret goes once the new name is registered. Both names use
+    # one identity in the hosted cluster, so a rename revokes nothing.
+    local m o sname renamed
     m=$(jq '.orphans | length' "$WORK/plan.json")
     for (( i = 0; i < m; i++ )); do
         o=$(jq -c ".orphans[$i]" "$WORK/plan.json")
-        sname=$(jq -r .secretName <<<"$o")
+        sname=$(jq -r .secretName <<<"$o"); renamed=$(jq -r .renamed <<<"$o"); key=$(jq -r .hostedCluster <<<"$o")
+        if [[ $renamed == true ]] && ! grep -qxF -- "$key" "$WORK/registered"; then
+            log "$key: keeps its registration as $(jq -r .argoName <<<"$o") until its new name is registered"
+            continue
+        fi
         if hub -n "$ARGO_NAMESPACE" delete secret "$sname" --ignore-not-found >/dev/null 2>"$WORK/err"; then
             log "$(jq -r '.hostedCluster | if . == "" then "?" else . end' <<<"$o"): unregistered $(jq -r .argoName <<<"$o") (Secret $sname deleted)"
+            unregistered=$((unregistered + 1))
+            [[ $renamed == true ]] && continue
             printf '%s\n' "$o" > "$WORK/o$i.json"
             bounded "$SELF" --revoke "$WORK/o$i.json" || :
         else
@@ -554,7 +573,7 @@ reconcile() {
         fi
     done
 
-    log "reconciled: $registered registered, $pending pending, $waiting waiting, $errors failed, $m unregistered$([[ $verify == 1 ]] && echo ' (full check)')"
+    log "reconciled: $registered registered, $pending pending, $waiting waiting, $errors failed, $unregistered unregistered$([[ $verify == 1 ]] && echo ' (full check)')"
     rm -rf "$WORK"
 }
 

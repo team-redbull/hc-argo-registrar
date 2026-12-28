@@ -74,6 +74,7 @@ def test_the_hook_gets_its_configuration():
     e = env(docs)
     assert e["ARGO_NAMESPACE"] == "openshift-gitops"
     assert e["OPT_IN_LABEL"] == "redbull.io/argo-register"
+    assert e["ARGO_CLUSTER_NAME_PREFIX"] == "ocp4-"
     assert e["TOKEN_DURATION"] == "24h" and e["RESYNC_CRON"] == "*/5 * * * *"
     assert e["GUEST_CLUSTER_ROLE"] == "cluster-admin"
     cm = get(docs, "ConfigMap")

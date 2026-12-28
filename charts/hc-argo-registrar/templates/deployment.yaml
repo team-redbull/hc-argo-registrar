@@ -45,6 +45,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           env:
             - {name: ARGO_NAMESPACE, value: {{ .Values.argo.namespace | quote }}}
+            - {name: ARGO_CLUSTER_NAME_PREFIX, value: {{ .Values.argo.clusterNamePrefix | quote }}}
             - {name: OPT_IN_LABEL, value: {{ .Values.optInLabel | quote }}}
             - {name: RESYNC_CRON, value: {{ .Values.resyncCron | quote }}}
             - {name: TOKEN_DURATION, value: {{ .Values.tokenDuration | quote }}}
