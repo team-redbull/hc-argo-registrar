@@ -122,12 +122,16 @@ def test_guardrail_example_digest_kyverno_and_metrics():
     assert get(docs, "Service")["spec"]["ports"][0]["port"] == 9115
 
 
+def test_values_shared_between_charts_are_accepted():
+    docs = render("example", "global.env=prod", "clusterName=mce1", "json:image.tag=1.5")
+    c = get(docs, "Deployment")["spec"]["template"]["spec"]["containers"][0]
+    assert c["image"].endswith(":1.5")
+
+
 @pytest.mark.parametrize("sets, message", [
     (["json:guest.rules=[{\"verbs\":[\"get\"]}]"], "would rewrite the built-in ClusterRole \"cluster-admin\""),
     (["json:secretLabels={\"apps.open-cluster-management.io/acm-cluster\":\"true\"}"], "secretLabels must not set"),
-    (["tokenDuration=7d"], "tokenDuration"),
-    (["image.digest=latest"], "digest"),
-    (["unknown=1"], "unknown"),
+    (["tokenDuration=7d"], "tokenDuration 7d"),
 ])
 def test_bad_values_are_refused(sets, message):
     p = render("example", *sets, check=False)

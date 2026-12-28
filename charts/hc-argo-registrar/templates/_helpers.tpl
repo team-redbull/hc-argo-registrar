@@ -15,12 +15,15 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | 
 {{- if .Values.image.digest -}}
 {{- printf "%s@%s" $repo .Values.image.digest -}}
 {{- else -}}
-{{- printf "%s:%s" $repo (default .Chart.AppVersion .Values.image.tag) -}}
+{{- printf "%s:%s" $repo (default .Chart.AppVersion .Values.image.tag | toString) -}}
 {{- end -}}
 {{- end }}
 
 {{/* Fails the render on values that would make every registration fail at run time. */}}
 {{- define "registrar.validate" -}}
+{{- if not (regexMatch "^[1-9][0-9]*[hms]$" (toString .Values.tokenDuration)) -}}
+{{- fail (printf "tokenDuration %v: write it in hours, minutes or seconds, such as 168h. kubectl knows no days." .Values.tokenDuration) -}}
+{{- end -}}
 {{- $role := .Values.guest.clusterRole -}}
 {{- if and .Values.guest.rules (or (eq $role "cluster-admin") (hasPrefix "system:" $role)) -}}
 {{- fail (printf "guest.rules would rewrite the built-in ClusterRole %q in every hosted cluster: name a ClusterRole of your own in guest.clusterRole." $role) -}}

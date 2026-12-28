@@ -173,8 +173,8 @@ helm upgrade --install hc-argo-registrar charts/hc-argo-registrar -n hc-argo-reg
 
 ## Values
 
-[`values.yaml`](charts/hc-argo-registrar/values.yaml) documents each value;
-[`values.schema.json`](charts/hc-argo-registrar/values.schema.json) validates them.
+[`values.yaml`](charts/hc-argo-registrar/values.yaml) documents each value. Values that would
+make every registration fail are refused at render time (`registrar.validate` in `_helpers.tpl`).
 
 | Value | Default | |
 |---|---|---|
