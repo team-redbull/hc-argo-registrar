@@ -10,8 +10,7 @@ What matters:
 3. Opting out, or deleting the HostedCluster, removes the Secret and, when the hosted
    cluster is still there, revokes the tokens.
 4. ACM's Secrets and any Secret the registrar did not write are never touched; a
-   cluster waits while another Secret registers its name. The day1 chart's Job-written
-   Secret is taken over cleanly.
+   cluster waits while another Secret registers its name.
 5. Tokens never appear in the hook's output or in any command line.
 """
 import base64
@@ -471,26 +470,6 @@ def test_acm_or_foreign_secret_with_our_name_is_never_touched(lab):
     acm = lab.argo_secret()
     p = lab.run()
     assert "is ACM's" in p.stdout and lab.argo_secret() == acm
-
-
-def test_the_day1_jobs_secret_is_taken_over_and_its_long_lived_token_revoked(lab):
-    lab.add_cluster()
-    lab.add({"apiVersion": "v1", "kind": "Secret", "metadata": {
-        "name": "cluster-ocp4-hc1", "namespace": ARGO,
-        "labels": {"argocd.argoproj.io/secret-type": "cluster", "app.kubernetes.io/managed-by": "hostedclusters-setup"},
-        "ownerReferences": [{"apiVersion": "v1", "kind": "ServiceAccount", "name": "argo-register-hc1", "uid": "u"}]},
-        "data": {"name": b64("ocp4-hc1"), "server": b64(server_of()), "config": b64('{"bearerToken":"old"}')}})
-    g = lab.load()["guests"][server_of()]
-    g["objects"]["kube-system/Secret/argocd-manager-token"] = {"kind": "Secret", "metadata": {
-        "name": "argocd-manager-token", "namespace": "kube-system", "uid": "legacy"}}
-    lab.save()
-    p = lab.run()
-    assert "took over Secret cluster-ocp4-hc1" in p.stdout
-    s = lab.argo_secret()
-    assert "ownerReferences" not in s["metadata"]
-    assert s["metadata"]["labels"]["app.kubernetes.io/managed-by"] == "hc-argo-registrar"
-    assert lab.token() in lab.guest()["tokens"]
-    assert "kube-system/Secret/argocd-manager-token" not in lab.guest()["objects"]
 
 
 def test_a_custom_role_with_rules_replaces_the_previous_binding(lab):

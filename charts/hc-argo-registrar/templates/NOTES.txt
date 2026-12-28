@@ -4,5 +4,5 @@ their Argo CD cluster Secrets into {{ .Values.argo.namespace }}.
   kubectl -n {{ .Release.Namespace }} logs deploy/{{ .Release.Name }} -f
   kubectl -n {{ .Values.argo.namespace }} get secret -l app.kubernetes.io/managed-by=hc-argo-registrar
 
-A hosted cluster opts in through the day1 chart (hostedclusters-setup,
-argoRegistration.mode: registrar).
+A hosted cluster opts in with that label on its HostedCluster (day1 chart
+hostedclusters-setup: hostedCluster.labels).

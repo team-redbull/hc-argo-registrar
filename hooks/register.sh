@@ -24,8 +24,7 @@
 # renamed one keeps the old Secret until the new one is written.
 #
 # Never touched: a Secret carrying ACM's label, or any cluster Secret this hook did not
-# write (the day1 chart's own Job-written Secret is taken over, ACM's never). While
-# another cluster Secret registers the same Argo CD name, the cluster waits.
+# write. While another cluster Secret registers the same Argo CD name, the cluster waits.
 #
 # The admin kubeconfig and the tokens live only under WORK (a memory-backed emptyDir)
 # and in the Argo CD Secret; nothing here prints a token or passes one as an argument.
@@ -53,7 +52,6 @@ readonly MANAGER=hc-argo-registrar
 readonly P=hc-argo-registrar.redbull.io          # annotations on the Argo CD Secrets
 readonly SA=argocd-manager
 readonly ANCHOR=argocd-manager-token-anchor
-readonly LEGACY_TOKEN_SECRET=argocd-manager-token # the day1 chart's Job made this one
 readonly BINDING_LABEL=hostedclusters-setup/argocd-manager
 readonly ACM_LABEL=apps.open-cluster-management.io/acm-cluster
 readonly SELF="${BASH_SOURCE[0]}"
@@ -169,7 +167,6 @@ def dnsname: test("^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$") and length <= 200;
     name: .metadata.name,
     labels: (.metadata.labels // {}),
     dataName: ((.data.name // "") | @base64d),
-    owners: ((.metadata.ownerReferences // []) | length),
     annotations: (.metadata.annotations // {})
   }] as $sec
 | [($hcs.items // [])[] |
@@ -222,10 +219,8 @@ def dnsname: test("^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$") and length <= 200;
     | .existing = (if $own == null then {kind: "none"}
         elif ($own.labels[$acm] // "") != "" then {kind: "acm"}
         elif $own.labels["app.kubernetes.io/managed-by"] == $manager then {kind: "ours"}
-        elif $own.labels["app.kubernetes.io/managed-by"] == "hostedclusters-setup" then {kind: "legacy"}
         else {kind: "foreign"} end)
       + (if $own == null then {} else {
-          owners: $own.owners,
           configHash: ($own.annotations["\($p)/config-hash"] // ""),
           issued: (($own.annotations["\($p)/token-issued"] // "0") | tonumber? // 0),
           expires: (($own.annotations["\($p)/token-expires"] // "0") | tonumber? // 0),
@@ -392,24 +387,6 @@ ensure() {
         server: ($e.server | @base64),
         config: ({bearerToken: ($token | rtrimstr("\n")), tlsClientConfig: {insecure: false, caData: $ca}} | tojson | @base64)
       }}' | apply_json hub || fail "cannot apply the Argo CD cluster Secret $ARGO_NAMESPACE/$secret"
-    if [[ $kind == legacy && $(jq -r '.existing.owners // 0' <<<"$e") -gt 0 ]]; then
-        # The day1 chart's Job made it, owned by the Job's ServiceAccount: drop the owner
-        # (once the Secret is ours) so that pruning the Job's objects does not delete it.
-        hub -n "$ARGO_NAMESPACE" patch secret "$secret" --type=json \
-            -p '[{"op":"remove","path":"/metadata/ownerReferences"}]' >/dev/null 2>&1 \
-            || fail "cannot drop the day1 chart Job's ownership of $secret"
-        log "$key: took over Secret $secret from the day1 chart's Job"
-    fi
-
-    if [[ $kind == legacy ]]; then
-        # The Secret taken over held the long-lived token the day1 chart's Job made:
-        # revoke it now that Argo CD holds a bound one. (Only on a takeover: elsewhere
-        # that token may still serve another Argo CD.)
-        if guest -n kube-system get secret "$LEGACY_TOKEN_SECRET" -o name >/dev/null 2>&1; then
-            guest -n kube-system delete secret "$LEGACY_TOKEN_SECRET" --ignore-not-found >/dev/null 2>&1 \
-                && log "$key: revoked the day1 Job's long-lived token kube-system/$LEGACY_TOKEN_SECRET"
-        fi
-    fi
     if [[ $minted == true ]]; then
         log "$key: registered as $argo ($reason), token valid until $(date -u -d "@$expires" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "$expires")"
     fi
@@ -503,7 +480,7 @@ reconcile() {
         else
             case $(jq -r .existing.kind <<<"$c") in
                 acm)     status=waiting; reason="Secret $(jq -r .secretName <<<"$c") is ACM's (remove the GitOpsCluster that selects this cluster)" ;;
-                foreign) status=waiting; reason="Secret $(jq -r .secretName <<<"$c") exists and was not written by $MANAGER or the day1 chart" ;;
+                foreign) status=waiting; reason="Secret $(jq -r .secretName <<<"$c") exists and was not written by $MANAGER" ;;
             esac
             if [[ -z $status && $(jq '.blockers | length' <<<"$c") -gt 0 ]]; then
                 status=waiting

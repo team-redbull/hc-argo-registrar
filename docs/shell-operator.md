@@ -53,7 +53,7 @@ Argo CD has no such feature: the request, [argo-cd#9033](https://github.com/argo
 | Option | Before nodes | Keeps checking | Why not |
 |---|---|---|---|
 | **shell-operator** | yes | yes | **chosen**: one image, one script, one pod per MCE |
-| A Job per cluster (day1 chart, `mode: job`) | yes | no | runs once: no token renewal or repair. Still there for an MCE without the registrar |
+| A Job per cluster, from the day1 chart | yes | no | runs once: no token renewal or repair |
 | Crossplane | yes | yes | Argo CD's config JSON needs workarounds, and deletion hangs once the hosted cluster is gone |
 | MCE's managed-serviceaccount add-on | no | yes | its agent runs on the hosted cluster's nodes |
 | Kyverno copying the admin kubeconfig | yes | yes | gives Argo CD the admin certificate, which cannot be revoked |

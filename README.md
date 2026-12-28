@@ -8,7 +8,7 @@ It is one small pod per MCE: [shell-operator](https://github.com/flant/shell-ope
 running one bash hook, [`hooks/register.sh`](hooks/register.sh)
 ([how shell-operator works and why we use it](docs/shell-operator.md)). The day1 chart
 ([hostedclusters-setup](https://github.com/team-redbull/helm-charts-hostedclusters-setup),
-`argoRegistration.mode: registrar`) opts each cluster in with a label. Nothing runs in
+`hostedCluster.labels`) opts each cluster in with a label. Nothing runs in
 the hosted clusters, which have no Argo CD of their own.
 
 - [How it works](#how-it-works)
@@ -22,7 +22,6 @@ the hosted clusters, which have no Argo CD of their own.
 - [Security model](#security-model)
 - [Tokens](#tokens)
 - [Migrating from ACM's GitOpsCluster](#migrating-from-acms-gitopscluster)
-- [Migrating from the day1 chart's Job](#migrating-from-the-day1-charts-job)
 - [Troubleshooting](#troubleshooting)
 - [Development, CI and releases](#development-ci-and-releases)
 
@@ -30,9 +29,9 @@ the hosted clusters, which have no Argo CD of their own.
 
 ```text
 MCE hub
- ├─ hcp-<c>/HostedCluster openshift-<c>           (day1 chart)
+ ├─ hcp-<c>/HostedCluster ocp4-<c>                (day1 chart)
  │    label      redbull.io/argo-register: "true"
- │    Secret     openshift-<c>-admin-kubeconfig     (HyperShift)
+ │    Secret     ocp4-<c>-admin-kubeconfig          (HyperShift)
  │
  ├─ hc-argo-registrar/Deployment (1 pod: shell-operator + hooks/register.sh)
  │    watches HostedClusters with the label, its own Secrets, and a 10-minute schedule
@@ -78,8 +77,7 @@ stopped working.
 - a Secret carrying ACM's `apps.open-cluster-management.io/acm-cluster` label;
 - any cluster Secret the registrar did not write.
 
-The day1 chart's Job-written Secret is the one exception: it is taken over (see
-[below](#migrating-from-the-day1-charts-job)). While another Secret registers the same
+While another Secret registers the same
 Argo CD name, the cluster waits and the log says which Secret is in the way. Two
 cluster Secrets with one name make Argo CD refuse every Application that targets it.
 
@@ -119,8 +117,8 @@ On a real MCE, a HostedCluster was Available about 10 minutes before its first n
 While a cluster is down, Argo CD shows its Applications as `Unknown` and changes nothing
 in it.
 
-**What to be careful with:** removing the label, `argoRegistration.enabled: false` in day1,
-or another `optInLabel` here unregisters every cluster it touches at once. Another
+**What to be careful with:** removing the label in day1, or another `optInLabel`
+here, unregisters every cluster it touches at once. Another
 `argo.clusterNamePrefix` renames them all, so every `destination.name` must follow. The workloads
 keep running, but an ApplicationSet with a cluster generator deletes the Applications it
 made for a cluster whose Secret is gone.
@@ -128,13 +126,13 @@ made for a cluster whose Secret is gone.
 ## The opt-in contract
 
 The registrar reads only these, on the HostedCluster. **Only the label is needed**; every
-annotation is an override. The day1 chart writes them from its `argoRegistration` values,
-so a cluster file never sets them by hand.
+annotation is an override. In the day1 chart they are `hostedCluster.labels` and
+`hostedCluster.annotations`.
 
 | On the HostedCluster | Meaning | Default |
 |---|---|---|
 | label `redbull.io/argo-register: "true"` | register this cluster | not registered |
-| annotation `redbull.io/argo-cluster-name` | override: this cluster's name in Argo CD, also in the Secret's name `cluster-<name>` | from the HostedCluster: `openshift-<c>` is `ocp4-<c>` (`argo.clusterNamePrefix`) |
+| annotation `redbull.io/argo-cluster-name` | override: this cluster's name in Argo CD, also in the Secret's name `cluster-<name>` | the HostedCluster's name, `ocp4-<c>`; `openshift-<c>` becomes `ocp4-<c>` too (`argo.clusterNamePrefix`) |
 | `redbull.io/argo-server` | the API URL Argo CD uses | `https://kube-apiserver.<ns>-<name>.svc:6443` (no DNS, ingress or load balancer; the certificate is signed by the admin kubeconfig's CA) |
 | `redbull.io/argo-cluster-role` | the ClusterRole Argo CD gets in the hosted cluster | `guest.clusterRole` |
 | `redbull.io/argo-cluster-role-rules` | JSON rules: the registrar creates that role first. Refused for `cluster-admin` and `system:*` | none |
@@ -158,13 +156,11 @@ are **one ClusterRole**, `cluster-admin` by default. Choose another at either le
 
 | | For every cluster of the MCE | For one cluster |
 |---|---|---|
-| Where | this chart's `values.yaml` | the cluster's day1 file |
-| Which ClusterRole | `guest.clusterRole` | `argoRegistration.clusterRole` |
-| Its rules | `guest.rules` | `argoRegistration.clusterRoleRules` |
+| Where | this chart's `values.yaml` | annotations on its HostedCluster |
+| Which ClusterRole | `guest.clusterRole` | `redbull.io/argo-cluster-role` |
+| Its rules | `guest.rules` | `redbull.io/argo-cluster-role-rules` (JSON) |
 
-One cluster's setting wins over the MCE's, with one exception: day1 does not write
-`cluster-admin`, its default. To raise one cluster to it on an MCE with a narrower role, set
-the annotation `redbull.io/argo-cluster-role: cluster-admin` on its HostedCluster.
+One cluster's setting wins over the MCE's.
 
 **A role of your own, created by the registrar.** With rules, it creates the ClusterRole in
 the hosted cluster and keeps it as written:
@@ -205,7 +201,7 @@ Nothing in the hosted cluster is watched. The **full check, every 10 minutes**
 - **Workloads keep running.** Argo CD cannot sync the cluster meanwhile, and deletes nothing there.
 - **Edits are undone too:** changed rules or subjects are written back.
 - **To repair it now,** restart the registrar: `oc -n hc-argo-registrar rollout restart deploy/hc-argo-registrar`.
-- **To remove Argo CD's access for good,** do not delete these objects. Remove the cluster's opt-in label (day1: `argoRegistration.enabled: false`).
+- **To remove Argo CD's access for good,** do not delete these objects. Remove the cluster's opt-in label.
 
 ## Install as a day2 default of the MCEs
 
@@ -242,9 +238,16 @@ it, never under an MCE's `in-cluster/` (the folder's XOR rule).
 - a ClusterRole and ClusterRoleBinding;
 - a Role and RoleBinding in `argo.namespace`, besides its own `projectNamespace`.
 
-**4. Opt clusters in from day1.** In hostedclusters-setup, `argoRegistration.enabled:
-true` (mode `registrar` is the default), fleet-wide in `sites/configValues.yaml`, makes
-each cluster's Application label its HostedCluster. Nothing else is needed per cluster.
+**4. Opt clusters in from day1.** In hostedclusters-setup, fleet-wide in
+`sites/configValues.yaml`:
+
+```yaml
+hostedCluster:
+  labels:
+    redbull.io/argo-register: "true"
+```
+
+Nothing else is needed per cluster.
 
 **5. Check it:**
 
@@ -305,7 +308,7 @@ make every registration fail are refused at render time (`registrar.validate` in
 
 - **Lifetime.** `tokenDuration` (7 days). The hosted API server may cap it; the real expiry is read from the token.
 - **Refresh.** Past half its life, the next run mints a new token and writes it into the Secret. Argo CD picks the new one up on its own. The registrar can be down for half `tokenDuration` before Argo CD holds an expired token.
-- **Old tokens.** A token replaced at half-life stays valid until it expires. To cut every token off at once, change the HostedCluster's `redbull.io/argo-token-rotation` (day1: `argoRegistration.tokenRotation`). The registrar then deletes the anchor Secret in the hosted cluster, which revokes all tokens bound to it, and mints a new one.
+- **Old tokens.** A token replaced at half-life stays valid until it expires. To cut every token off at once, change the HostedCluster's `redbull.io/argo-token-rotation`. The registrar then deletes the anchor Secret in the hosted cluster, which revokes all tokens bound to it, and mints a new one.
 - **Emergency revoke by hand:** `oc -n kube-system delete secret argocd-manager-token-anchor` in the hosted cluster. The next full check notices that the token no longer works and registers again.
 - **Watching expiry:** the metric `hc_argo_registrar_token_expiry_timestamp_seconds{cluster}` holds each token's expiry, and `hc_argo_registrar_cluster_status{cluster,status}` each cluster's state (`registered`, `pending`, `waiting`, `error`). For example, alert on `hc_argo_registrar_token_expiry_timestamp_seconds - time() < 86400`.
 
@@ -325,24 +328,10 @@ until ACM's Secret is gone, then writes its own. Per MCE:
    oc -n openshift-gitops get secret -l apps.open-cluster-management.io/acm-cluster=true \
      -o go-template='{{range .items}}{{.metadata.name}}  {{base64decode .data.name}}{{"\n"}}{{end}}'
    ```
-   The second column must be the name the registrar gives (`ocp4-<c>` for HostedCluster `openshift-<c>`). If not, set `argo.clusterNamePrefix`, or the annotation on that cluster.
-2. **Copy labels.** Copy the labels any ApplicationSet cluster generator selects on into `secretLabels` here, or into `argoRegistration.secretLabels` per cluster.
+   The second column must be the name the registrar gives (`ocp4-<c>`). If not, set `argo.clusterNamePrefix`, or the annotation on that cluster.
+2. **Copy labels.** Copy the labels any ApplicationSet cluster generator selects on into `secretLabels` here, or per cluster into the annotation `redbull.io/argo-secret-labels`.
 3. **Install the registrar and opt the clusters in.** Each cluster logs that it waits for its ACM Secret.
 4. **Remove the GitOpsCluster** (and its Placement). ACM deletes its Secrets, and each deletion is an event for the registrar. The next run, a few seconds later, writes the new Secrets.
-
-## Migrating from the day1 chart's Job
-
-hostedclusters-setup's `argoRegistration.mode: job` registers each cluster from a Job,
-with a long-lived token. Switching a cluster to `mode: registrar`:
-
-- **The Secret name is the same** (`cluster-<argo name>`), so Applications see no change.
-- **The registrar takes over the Job's Secret:**
-  - it relabels it as its own;
-  - it drops the Job ServiceAccount's ownerReference, so pruning the Job's objects does not delete it;
-  - it writes a bound token.
-- **The old token is revoked:** on that takeover, and only then, the Job's long-lived token Secret in the hosted cluster (`kube-system/argocd-manager-token`) is deleted.
-
-Do not run both modes for one cluster: they would take the Secret back and forth.
 
 ## Troubleshooting
 
@@ -385,8 +374,7 @@ pushes.
 3. pushes `ghcr.io/team-redbull/hc-argo-registrar` as `X.Y.Z`, `X.Y`, `X` (not for 0.x), `sha-<7 chars>` and `latest`.
 
 **Tested on a real MCE** (OpenShift 5.0.6, an Agent hosted cluster, 0.1.3), opted in by
-`helm upgrade` of the cluster's day1 release (helm-charts-hostedclusters-setup, mode
-registrar), with the Secrets going to a test namespace (no OpenShift GitOps there):
+`helm upgrade` of the cluster's day1 release (helm-charts-hostedclusters-setup), with the Secrets going to a test namespace (no OpenShift GitOps there):
 - the Secret appeared within seconds of the label;
 - its token authenticated against the hosted cluster as `argocd-manager` with full rights;
 - a deleted Secret came back within 2 s;
