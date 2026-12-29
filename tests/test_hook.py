@@ -10,8 +10,7 @@ What matters:
 3. Opting out, or deleting the HostedCluster, removes the Secret and, when the hosted
    cluster is still there, revokes the tokens.
 4. ACM's Secrets and any Secret the registrar did not write are never touched; a
-   cluster waits while another Secret registers its name. The day1 chart's Job-written
-   Secret is taken over cleanly.
+   cluster waits while another Secret registers its name.
 5. Tokens never appear in the hook's output or in any command line.
 """
 import base64
@@ -37,8 +36,7 @@ def b64(s: str) -> str:
 def hosted_cluster(name="hc1", ns="hcp-hc1", available=True, labelled=True, annotations=None,
                    deleting=False) -> dict:
     hc_name = f"openshift-{name}"
-    md = {"name": hc_name, "namespace": ns, "labels": {}, "annotations": {
-        "redbull.io/argo-cluster-name": f"ocp4-{name}", **(annotations or {})}}
+    md = {"name": hc_name, "namespace": ns, "labels": {}, "annotations": dict(annotations or {})}
     if labelled:
         md["labels"]["redbull.io/argo-register"] = "true"
     if deleting:
@@ -196,11 +194,11 @@ def test_config_binds_the_opt_in_label_the_secrets_and_a_schedule(tmp_path):
     assert {b["group"] for b in cfg["kubernetes"]} == {"reconcile"}
     assert not any(b["keepFullObjectsInMemory"] for b in cfg["kubernetes"])
     # the filter keeps status churn out: it must compile and drop unrelated fields
-    hc = hosted_cluster(annotations={"unrelated": "x"})
+    hc = hosted_cluster(annotations={"unrelated": "x", "redbull.io/argo-cluster-name": "herzi"})
     hc["status"]["version"] = {"history": [1, 2, 3]}
     filtered = json.loads(subprocess.run(["jq", "-c", hcs["jqFilter"]], input=json.dumps(hc),
                                          capture_output=True, text=True, check=True).stdout)
-    assert filtered == {"deleting": False, "annotations": {"redbull.io/argo-cluster-name": "ocp4-hc1"},
+    assert filtered == {"deleting": False, "annotations": {"redbull.io/argo-cluster-name": "herzi"},
                         "available": "True", "kubeconfig": "openshift-hc1-admin-kubeconfig"}
     missing = subprocess.run(["bash", str(HOOK), "--config"], env={"PATH": os.environ["PATH"]},
                              capture_output=True, text=True)
@@ -374,14 +372,58 @@ def test_not_available_waits_without_touching_anything(lab):
     assert lab.argo_secret() is None and lab.guest_calls() == []
 
 
-def test_a_registered_cluster_that_turns_unavailable_keeps_its_secret(lab):
+UNAVAILABLE = {"False": [{"type": "Available", "status": "False"}],
+               "Unknown": [{"type": "Available", "status": "Unknown"}], "no status": []}
+
+
+@pytest.mark.parametrize("conditions", UNAVAILABLE.values(), ids=UNAVAILABLE)
+def test_a_registered_cluster_that_turns_unavailable_keeps_its_secret(lab, conditions):
     lab.add_cluster()
     lab.run()
+    before = lab.argo_secret()
     hc = lab.hc()
-    hc["status"]["conditions"][0]["status"] = "False"
+    hc["status"]["conditions"] = conditions
     lab.put_hc(hc)
+    lab.now += 30 * DAY  # its token has expired meanwhile
     lab.run(verify=True)
-    assert lab.argo_secret() is not None and lab.guest_calls() == []
+    assert lab.argo_secret() == before and lab.guest_calls() == []
+    hc["status"]["conditions"] = [{"type": "Available", "status": "True"}]
+    lab.put_hc(hc)
+    lab.run()
+    assert lab.argo_secret() != before  # back: a fresh token at once
+
+
+def rename(lab, name: str, **status) -> subprocess.CompletedProcess:
+    hc = lab.hc()
+    hc["metadata"]["annotations"]["redbull.io/argo-cluster-name"] = name
+    hc["status"].update(status)
+    lab.put_hc(hc)
+    return lab.run()
+
+
+def test_a_rename_moves_the_registration_and_revokes_nothing(lab):
+    lab.add_cluster()
+    lab.run()
+    p = rename(lab, "ocp4-new")
+    assert lab.argo_secret("ocp4-hc1") is None and lab.argo_secret("ocp4-new") is not None
+    assert "1 registered, 0 pending, 0 waiting, 0 failed, 1 unregistered" in p.stdout
+    token = lab.token("ocp4-new")
+    p = lab.run(verify=True)  # the full check finds the new token working
+    assert lab.token("ocp4-new") == token and "registered as" not in p.stdout
+
+
+@pytest.mark.parametrize("name, status, why", [
+    ("ocp4-new", {"conditions": UNAVAILABLE["Unknown"]}, "waiting for the hosted control plane"),
+    ("Bad_Name", {}, "is not a lowercase DNS name"),
+])
+def test_a_rename_that_cannot_happen_yet_keeps_the_old_registration(lab, name, status, why):
+    lab.add_cluster()
+    lab.run()
+    token = lab.token()
+    p = rename(lab, name, **status)
+    assert why in p.stdout and "keeps its registration as ocp4-hc1" in p.stdout
+    assert lab.token() == token and "0 unregistered" in p.stdout
+    assert "kube-system/Secret/argocd-manager-token-anchor" in lab.guest()["objects"]
 
 
 def acm_secret(name: str, argo_name: str) -> dict:
@@ -430,26 +472,6 @@ def test_acm_or_foreign_secret_with_our_name_is_never_touched(lab):
     assert "is ACM's" in p.stdout and lab.argo_secret() == acm
 
 
-def test_the_day1_jobs_secret_is_taken_over_and_its_long_lived_token_revoked(lab):
-    lab.add_cluster()
-    lab.add({"apiVersion": "v1", "kind": "Secret", "metadata": {
-        "name": "cluster-ocp4-hc1", "namespace": ARGO,
-        "labels": {"argocd.argoproj.io/secret-type": "cluster", "app.kubernetes.io/managed-by": "hostedclusters-setup"},
-        "ownerReferences": [{"apiVersion": "v1", "kind": "ServiceAccount", "name": "argo-register-hc1", "uid": "u"}]},
-        "data": {"name": b64("ocp4-hc1"), "server": b64(server_of()), "config": b64('{"bearerToken":"old"}')}})
-    g = lab.load()["guests"][server_of()]
-    g["objects"]["kube-system/Secret/argocd-manager-token"] = {"kind": "Secret", "metadata": {
-        "name": "argocd-manager-token", "namespace": "kube-system", "uid": "legacy"}}
-    lab.save()
-    p = lab.run()
-    assert "took over Secret cluster-ocp4-hc1" in p.stdout
-    s = lab.argo_secret()
-    assert "ownerReferences" not in s["metadata"]
-    assert s["metadata"]["labels"]["app.kubernetes.io/managed-by"] == "hc-argo-registrar"
-    assert lab.token() in lab.guest()["tokens"]
-    assert "kube-system/Secret/argocd-manager-token" not in lab.guest()["objects"]
-
-
 def test_a_custom_role_with_rules_replaces_the_previous_binding(lab):
     lab.add_cluster()
     lab.run()
@@ -466,6 +488,36 @@ def test_a_custom_role_with_rules_replaces_the_previous_binding(lab):
     assert "/ClusterRoleBinding/argocd-manager-cluster-admin" not in g
     assert "removed the old binding argocd-manager-cluster-admin" in p.stdout
     assert lab.token() == token  # a role change needs no new token
+
+
+@pytest.mark.parametrize("deleted, new_token", [
+    ("kube-system/ServiceAccount/argocd-manager", True),
+    ("kube-system/Secret/argocd-manager-token-anchor", True),
+    ("/ClusterRoleBinding/argocd-manager-argocd-guardrail", False),
+    ("/ClusterRole/argocd-guardrail", False),
+])
+def test_what_is_deleted_in_the_hosted_cluster_comes_back_on_the_full_check(lab, deleted, new_token):
+    rules = [{"apiGroups": ["*"], "resources": ["*"], "verbs": ["get", "list", "watch"]}]
+    lab.add_cluster(annotations={"redbull.io/argo-cluster-role": "argocd-guardrail",
+                                 "redbull.io/argo-cluster-role-rules": json.dumps(rules)})
+    lab.run()
+    token = lab.token()
+    del lab.load()["guests"][server_of()]["objects"][deleted]
+    lab.save()
+    lab.run()  # nothing on the MCE changed: not noticed yet
+    assert deleted not in lab.guest()["objects"]
+    lab.run(context=[{"binding": "resync", "type": "Schedule"}])
+    assert deleted in lab.guest()["objects"]
+    assert (lab.token() != token) == new_token
+    p = lab.run(verify=True)  # and the result is stable
+    assert "registered as" not in p.stdout
+
+
+def test_an_existing_role_is_bound_but_never_created(lab):
+    lab.add_cluster(annotations={"redbull.io/argo-cluster-role": "my-role"})
+    lab.run()
+    assert "/ClusterRoleBinding/argocd-manager-my-role" in lab.guest()["objects"]
+    assert "/ClusterRole/my-role" not in lab.guest()["objects"]
 
 
 def test_registrar_wide_rules_and_labels(lab):
@@ -547,7 +599,7 @@ def test_no_access_to_the_admin_kubeconfig_is_explained(lab):
     lab.load()["hub_fail"] = ["openshift-hc1-admin-kubeconfig"]
     lab.save()
     p = lab.run()
-    assert "does the day1 chart grant this ServiceAccount get on it?" in p.stdout
+    assert "the chart's ClusterRole grants this ServiceAccount get on it" in p.stdout
 
 
 def test_a_failed_list_deletes_nothing_and_fails_the_run(lab):
@@ -567,10 +619,37 @@ def test_the_server_annotation_overrides_the_in_mce_service(lab):
     assert base64.b64decode(lab.argo_secret()["data"]["server"]).decode() == server_of()
 
 
-def test_the_secret_name_defaults_to_the_hosted_cluster_name(lab):
-    hc = hosted_cluster()
-    del hc["metadata"]["annotations"]["redbull.io/argo-cluster-name"]
+@pytest.mark.parametrize("hc_name, prefix, expected", [
+    ("openshift-hc1", "ocp4-", "ocp4-hc1"),
+    ("openshift-ocp4-hc1", "ocp4-", "ocp4-hc1"),  # already prefixed
+    ("hc1", "ocp4-", "ocp4-hc1"),
+    ("openshift-hc1", "", "hc1"),
+])
+def test_the_argo_name_comes_from_the_hosted_cluster(lab, hc_name, prefix, expected):
     lab.add_cluster()
+    lab.load()["hub"]["objects"].pop("hcp-hc1/HostedCluster/openshift-hc1")
+    lab.save()
+    hc = hosted_cluster(annotations={"redbull.io/argo-server": server_of()})
+    hc["metadata"]["name"] = hc_name
     lab.put_hc(hc)
+    lab.run(extra_env={"ARGO_CLUSTER_NAME_PREFIX": prefix})
+    secret = lab.argo_secret(expected)
+    assert secret is not None and base64.b64decode(secret["data"]["name"]).decode() == expected
+
+
+def test_the_annotation_overrides_the_argo_name(lab):
+    lab.add_cluster(annotations={"redbull.io/argo-cluster-name": "herzi"})
     lab.run()
-    assert lab.argo_secret("openshift-hc1") is not None
+    assert lab.argo_secret("herzi") is not None and lab.argo_secret() is None
+
+
+def test_an_annotation_that_says_the_same_changes_nothing(lab):
+    """The day1 chart used to write it always: dropping it is no rename."""
+    lab.add_cluster(annotations={"redbull.io/argo-cluster-name": "ocp4-hc1"})
+    lab.run()
+    before = lab.argo_secret()
+    hc = lab.hc()
+    del hc["metadata"]["annotations"]["redbull.io/argo-cluster-name"]
+    lab.put_hc(hc)
+    p = lab.run()
+    assert lab.argo_secret() == before and lab.guest_calls() == [] and "0 unregistered" in p.stdout

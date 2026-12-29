@@ -10,8 +10,7 @@
 #
 # For each Available HostedCluster that is not being deleted:
 #
-#   1. reads its admin kubeconfig (status.kubeconfig) on the MCE: the day1 chart grants
-#      this ServiceAccount get on that one Secret
+#   1. reads its admin kubeconfig (status.kubeconfig) on the MCE
 #   2. in the hosted cluster, server-side applies kube-system/argocd-manager, an anchor
 #      Secret its tokens are bound to, and a ClusterRoleBinding to the configured role
 #   3. mints a bound token (TokenRequest, TOKEN_DURATION) and checks it authenticates
@@ -20,11 +19,12 @@
 #
 # A token is replaced once past half its life, so Argo CD never holds an expired one
 # while the registrar runs. Managed Secrets whose HostedCluster is gone, being deleted
-# or no longer labelled are deleted.
+# or no longer labelled are deleted. Available is only waited for before the first
+# registration: a cluster that turns unavailable or Unknown keeps its Secret, and a
+# renamed one keeps the old Secret until the new one is written.
 #
 # Never touched: a Secret carrying ACM's label, or any cluster Secret this hook did not
-# write (the day1 chart's own Job-written Secret is taken over, ACM's never). While
-# another cluster Secret registers the same Argo CD name, the cluster waits.
+# write. While another cluster Secret registers the same Argo CD name, the cluster waits.
 #
 # The admin kubeconfig and the tokens live only under WORK (a memory-backed emptyDir)
 # and in the Argo CD Secret; nothing here prints a token or passes one as an argument.
@@ -37,6 +37,7 @@ set -Eeuo pipefail
 
 ARGO_NAMESPACE=${ARGO_NAMESPACE:-}
 OPT_IN_LABEL=${OPT_IN_LABEL:-redbull.io/argo-register}
+ARGO_CLUSTER_NAME_PREFIX=${ARGO_CLUSTER_NAME_PREFIX-ocp4-}  # may be empty
 RESYNC_CRON=${RESYNC_CRON:-"*/10 * * * *"}
 TOKEN_DURATION=${TOKEN_DURATION:-168h}
 CLUSTER_TIMEOUT_SECONDS=${CLUSTER_TIMEOUT_SECONDS:-120}
@@ -51,7 +52,6 @@ readonly MANAGER=hc-argo-registrar
 readonly P=hc-argo-registrar.redbull.io          # annotations on the Argo CD Secrets
 readonly SA=argocd-manager
 readonly ANCHOR=argocd-manager-token-anchor
-readonly LEGACY_TOKEN_SECRET=argocd-manager-token # the day1 chart's Job made this one
 readonly BINDING_LABEL=hostedclusters-setup/argocd-manager
 readonly ACM_LABEL=apps.open-cluster-management.io/acm-cluster
 readonly SELF="${BASH_SOURCE[0]}"
@@ -151,7 +151,8 @@ print_config() {
 
 # Inputs: $hcs (HostedClusterList), $secrets (the cluster Secrets in ARGO_NAMESPACE),
 # $role, $rules (registrar-wide guest role and its rules, [] = an existing role),
-# $labels (registrar-wide Secret labels). Output: {clusters: [...], orphans: [...]}.
+# $labels (registrar-wide Secret labels), $prefix (of the Argo CD names). Output: {clusters: [...], orphans: [...]}; an
+# orphan is renamed when its HostedCluster is still opted in, under another Argo CD name.
 # shellcheck disable=SC2016  # a jq program, not shell
 PLAN_JQ='
 def ann($k): (.metadata.annotations // {})[$k] // "";
@@ -166,12 +167,13 @@ def dnsname: test("^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$") and length <= 200;
     name: .metadata.name,
     labels: (.metadata.labels // {}),
     dataName: ((.data.name // "") | @base64d),
-    owners: ((.metadata.ownerReferences // []) | length),
     annotations: (.metadata.annotations // {})
   }] as $sec
 | [($hcs.items // [])[] |
     .metadata.namespace as $ns | .metadata.name as $n
-    | (ann("redbull.io/argo-cluster-name") | if . == "" then $n else . end) as $argo
+    # HostedCluster openshift-<c> is <prefix><c> in Argo CD, unless its annotation says otherwise.
+    | ($n | ltrimstr("openshift-") | if startswith($prefix) then . else $prefix + . end) as $derived
+    | (ann("redbull.io/argo-cluster-name") | if . == "" then $derived else . end) as $argo
     | (ann("redbull.io/argo-cluster-role") | if . == "" then $role else . end) as $r
     | json_ann("redbull.io/argo-cluster-role-rules"; (if $r == $role then $rules else [] end)) as $ru
     | json_ann("redbull.io/argo-secret-labels"; {}) as $sl
@@ -217,10 +219,8 @@ def dnsname: test("^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$") and length <= 200;
     | .existing = (if $own == null then {kind: "none"}
         elif ($own.labels[$acm] // "") != "" then {kind: "acm"}
         elif $own.labels["app.kubernetes.io/managed-by"] == $manager then {kind: "ours"}
-        elif $own.labels["app.kubernetes.io/managed-by"] == "hostedclusters-setup" then {kind: "legacy"}
         else {kind: "foreign"} end)
       + (if $own == null then {} else {
-          owners: $own.owners,
           configHash: ($own.annotations["\($p)/config-hash"] // ""),
           issued: (($own.annotations["\($p)/token-issued"] // "0") | tonumber? // 0),
           expires: (($own.annotations["\($p)/token-expires"] // "0") | tonumber? // 0),
@@ -232,12 +232,14 @@ def dnsname: test("^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$") and length <= 200;
         | .name]
   ] as $planned
 | ([$planned[] | select((.deleting | not) and (.argoName | dnsname)) | .secretName]) as $keep
+| ([$planned[] | select(.deleting | not) | .key]) as $optedIn
 | {
     clusters: $planned,
     orphans: [$sec[]
       | select(.labels["app.kubernetes.io/managed-by"] == $manager and (.labels[$acm] // "") == "")
       | select(.name | IN($keep[]) | not)
-      | {secretName: .name, hostedCluster: (.annotations["\($p)/hosted-cluster"] // ""), argoName: .dataName}]
+      | {secretName: .name, hostedCluster: (.annotations["\($p)/hosted-cluster"] // ""), argoName: .dataName}
+      | .renamed = (.hostedCluster | IN($optedIn[]))]
   }
 '
 
@@ -297,7 +299,7 @@ ensure() {
     # 1. the admin kubeconfig
     local b64
     b64=$(hub -n "$ns" get secret "$kubeconfig" -o jsonpath='{.data.kubeconfig}' 2>&1) \
-        || fail "cannot read Secret $ns/$kubeconfig (does the day1 chart grant this ServiceAccount get on it?): $(printf '%s' "$b64" | head -1)"
+        || fail "cannot read Secret $ns/$kubeconfig (the chart's ClusterRole grants this ServiceAccount get on it): $(printf '%s' "$b64" | head -1)"
     printf '%s' "$b64" | base64 -d > "$DIR/admin.kubeconfig" 2>/dev/null \
         || fail "Secret $ns/$kubeconfig holds no valid kubeconfig"
     unset b64
@@ -385,24 +387,6 @@ ensure() {
         server: ($e.server | @base64),
         config: ({bearerToken: ($token | rtrimstr("\n")), tlsClientConfig: {insecure: false, caData: $ca}} | tojson | @base64)
       }}' | apply_json hub || fail "cannot apply the Argo CD cluster Secret $ARGO_NAMESPACE/$secret"
-    if [[ $kind == legacy && $(jq -r '.existing.owners // 0' <<<"$e") -gt 0 ]]; then
-        # The day1 chart's Job made it, owned by the Job's ServiceAccount: drop the owner
-        # (once the Secret is ours) so that pruning the Job's objects does not delete it.
-        hub -n "$ARGO_NAMESPACE" patch secret "$secret" --type=json \
-            -p '[{"op":"remove","path":"/metadata/ownerReferences"}]' >/dev/null 2>&1 \
-            || fail "cannot drop the day1 chart Job's ownership of $secret"
-        log "$key: took over Secret $secret from the day1 chart's Job"
-    fi
-
-    if [[ $kind == legacy ]]; then
-        # The Secret taken over held the long-lived token the day1 chart's Job made:
-        # revoke it now that Argo CD holds a bound one. (Only on a takeover: elsewhere
-        # that token may still serve another Argo CD.)
-        if guest -n kube-system get secret "$LEGACY_TOKEN_SECRET" -o name >/dev/null 2>&1; then
-            guest -n kube-system delete secret "$LEGACY_TOKEN_SECRET" --ignore-not-found >/dev/null 2>&1 \
-                && log "$key: revoked the day1 Job's long-lived token kube-system/$LEGACY_TOKEN_SECRET"
-        fi
-    fi
     if [[ $minted == true ]]; then
         log "$key: registered as $argo ($reason), token valid until $(date -u -d "@$expires" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "$expires")"
     fi
@@ -474,6 +458,7 @@ reconcile() {
     [[ -s $CONFIG_DIR/secret-labels.json ]] && labels=$(jq -c . "$CONFIG_DIR/secret-labels.json")
     jq -n --slurpfile hcs "$WORK/hcs.json" --slurpfile secrets "$WORK/secrets.json" \
         --arg role "$GUEST_CLUSTER_ROLE" --argjson rules "$rules" --argjson labels "$labels" \
+        --arg prefix "$ARGO_CLUSTER_NAME_PREFIX" \
         --arg manager "$MANAGER" --arg acm "$ACM_LABEL" --arg p "$P" \
         "\$hcs[0] as \$hcs | \$secrets[0] as \$secrets | $PLAN_JQ" > "$WORK/plan.json" \
         || die "cannot compute the plan"
@@ -481,7 +466,8 @@ reconcile() {
     local t n i c key status reason
     t=$(now)
     n=$(jq '.clusters | length' "$WORK/plan.json")
-    local registered=0 waiting=0 errors=0 pending=0
+    local registered=0 waiting=0 errors=0 pending=0 unregistered=0
+    : > "$WORK/registered"
     for (( i = 0; i < n; i++ )); do
         c=$(jq -c ".clusters[$i]" "$WORK/plan.json")
         key=$(jq -r .key <<<"$c")
@@ -494,7 +480,7 @@ reconcile() {
         else
             case $(jq -r .existing.kind <<<"$c") in
                 acm)     status=waiting; reason="Secret $(jq -r .secretName <<<"$c") is ACM's (remove the GitOpsCluster that selects this cluster)" ;;
-                foreign) status=waiting; reason="Secret $(jq -r .secretName <<<"$c") exists and was not written by $MANAGER or the day1 chart" ;;
+                foreign) status=waiting; reason="Secret $(jq -r .secretName <<<"$c") exists and was not written by $MANAGER" ;;
             esac
             if [[ -z $status && $(jq '.blockers | length' <<<"$c") -gt 0 ]]; then
                 status=waiting
@@ -531,7 +517,8 @@ reconcile() {
             [[ $status == registered ]] && metric hc_argo_registrar_token_expiry_timestamp_seconds "$expires" "$labels_json"
         fi
         case $status in
-            registered) registered=$((registered + 1)) ;; waiting) waiting=$((waiting + 1)) ;;
+            registered) registered=$((registered + 1)); printf '%s\n' "$key" >> "$WORK/registered" ;;
+            waiting) waiting=$((waiting + 1)) ;;
             pending) pending=$((pending + 1)) ;; *) errors=$((errors + 1)) ;;
         esac
         for s in registered waiting pending error; do
@@ -540,14 +527,22 @@ reconcile() {
         done
     done
 
-    # Orphans: managed Secrets whose HostedCluster is gone, being deleted, or opted out.
-    local m o sname
+    # Orphans: managed Secrets whose HostedCluster is gone, being deleted, or opted out;
+    # or renamed, whose old Secret goes once the new name is registered. Both names use
+    # one identity in the hosted cluster, so a rename revokes nothing.
+    local m o sname renamed
     m=$(jq '.orphans | length' "$WORK/plan.json")
     for (( i = 0; i < m; i++ )); do
         o=$(jq -c ".orphans[$i]" "$WORK/plan.json")
-        sname=$(jq -r .secretName <<<"$o")
+        sname=$(jq -r .secretName <<<"$o"); renamed=$(jq -r .renamed <<<"$o"); key=$(jq -r .hostedCluster <<<"$o")
+        if [[ $renamed == true ]] && ! grep -qxF -- "$key" "$WORK/registered"; then
+            log "$key: keeps its registration as $(jq -r .argoName <<<"$o") until its new name is registered"
+            continue
+        fi
         if hub -n "$ARGO_NAMESPACE" delete secret "$sname" --ignore-not-found >/dev/null 2>"$WORK/err"; then
             log "$(jq -r '.hostedCluster | if . == "" then "?" else . end' <<<"$o"): unregistered $(jq -r .argoName <<<"$o") (Secret $sname deleted)"
+            unregistered=$((unregistered + 1))
+            [[ $renamed == true ]] && continue
             printf '%s\n' "$o" > "$WORK/o$i.json"
             bounded "$SELF" --revoke "$WORK/o$i.json" || :
         else
@@ -555,7 +550,7 @@ reconcile() {
         fi
     done
 
-    log "reconciled: $registered registered, $pending pending, $waiting waiting, $errors failed, $m unregistered$([[ $verify == 1 ]] && echo ' (full check)')"
+    log "reconciled: $registered registered, $pending pending, $waiting waiting, $errors failed, $unregistered unregistered$([[ $verify == 1 ]] && echo ' (full check)')"
     rm -rf "$WORK"
 }
 

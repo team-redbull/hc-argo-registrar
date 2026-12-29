@@ -7,12 +7,12 @@ manifest applied (FAKE_LOG), and never talks to a cluster.
 The model is just deep enough to test behaviour, not kubectl:
 
   hub.objects     {"<namespace>/<Kind>/<name>": object}
-  guests[server]  {"objects": {...}, "tokens": {token: {"anchor": uid, "exp": n}},
+  guests[server]  {"objects": {...}, "tokens": {token: {"anchor": uid, "sa": uid, "exp": n}},
                    "down": bool, "max_seconds": n}
   hub_fail        substrings: a hub call whose arguments contain one fails
 
-A token authenticates while its guest is up, kube-system/argocd-manager exists, the
-anchor Secret it was bound to still exists with the same uid, and it has not expired
+A token authenticates while its guest is up, kube-system/argocd-manager and the anchor
+Secret it was bound to still exist with the same uids, and it has not expired
 (time is HC_ARGO_REGISTRAR_NOW, like the hook's).
 """
 import base64
@@ -110,8 +110,8 @@ def valid(guest: dict, token: str) -> bool:
         return False
     objs = guest.get("objects", {})
     anchor = objs.get("kube-system/Secret/argocd-manager-token-anchor")
-    return bool(anchor) and anchor["metadata"]["uid"] == t["anchor"] \
-        and "kube-system/ServiceAccount/argocd-manager" in objs
+    sa = objs.get("kube-system/ServiceAccount/argocd-manager")
+    return bool(anchor and sa) and anchor["metadata"]["uid"] == t["anchor"] and sa["metadata"]["uid"] == t["sa"]
 
 
 def read_kubeconfig(path: str) -> dict:
@@ -203,7 +203,8 @@ if w[:2] == ["create", "token"]:
     seconds = min(seconds, guest.get("max_seconds", seconds))
     exp = NOW + seconds
     token = jwt({"sub": f"system:serviceaccount:{ns}:{w[2]}", "exp": exp, "n": str(uuid.uuid4())})
-    guest.setdefault("tokens", {})[token] = {"anchor": anchor["metadata"]["uid"], "exp": exp}
+    guest.setdefault("tokens", {})[token] = {"anchor": anchor["metadata"]["uid"], "exp": exp,
+                                             "sa": objects[f"{ns}/ServiceAccount/{w[2]}"]["metadata"]["uid"]}
     save()
     print(token)
     sys.exit(0)

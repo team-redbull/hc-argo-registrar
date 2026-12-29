@@ -3,7 +3,7 @@
 image:
   # Where the disconnected network mirrors ghcr.io/team-redbull/hc-argo-registrar.
   repository: registry.example.internal:5000/team-redbull/hc-argo-registrar
-  tag: 0.1.0
+  tag: 0.2.0
 argo:
   # The namespace of the Argo CD instance that syncs day2 onto this MCE's hosted
   # clusters: its cluster Secrets go here.

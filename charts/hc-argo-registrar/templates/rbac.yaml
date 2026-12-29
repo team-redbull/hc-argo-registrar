@@ -1,6 +1,7 @@
-{{- /* On the MCE: watch HostedClusters (and, with rbac.readAllSecrets, read every
-       Secret). The admin kubeconfig of each opted-in cluster is otherwise granted by
-       the day1 chart, one Role per cluster. */}}
+{{- /* On the MCE: watch HostedClusters, and get their admin kubeconfigs. Those are in
+       one namespace per cluster and RBAC has no name patterns, so this is get on every
+       Secret of the MCE; the alternative is a Role and a RoleBinding per hosted cluster.
+       get only: without list, a Secret can be read only by its exact name. */}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -11,11 +12,9 @@ rules:
   - apiGroups: [hypershift.openshift.io]
     resources: [hostedclusters]
     verbs: [get, list, watch]
-  {{- if .Values.rbac.readAllSecrets }}
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get]
-  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

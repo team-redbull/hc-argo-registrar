@@ -74,8 +74,11 @@ def test_the_hook_gets_its_configuration():
     e = env(docs)
     assert e["ARGO_NAMESPACE"] == "openshift-gitops"
     assert e["OPT_IN_LABEL"] == "redbull.io/argo-register"
+    assert e["ARGO_CLUSTER_NAME_PREFIX"] == "ocp4-"
     assert e["TOKEN_DURATION"] == "24h" and e["RESYNC_CRON"] == "*/5 * * * *"
     assert e["GUEST_CLUSTER_ROLE"] == "cluster-admin"
+    assert env(render("example", "argo.clusterNamePrefix="))["ARGO_CLUSTER_NAME_PREFIX"] == ""
+    assert "ARGO_CLUSTER_NAME_PREFIX" not in env(render("example", "argo.clusterNamePrefix=null"))
     cm = get(docs, "ConfigMap")
     assert json.loads(cm["data"]["guest-rules.json"]) == []
     assert json.loads(cm["data"]["secret-labels.json"]) == {"day2.gitops/mce": "example-mce"}
@@ -90,7 +93,8 @@ def test_rbac_is_only_what_the_readme_says():
     docs = render()
     cr = get(docs, "ClusterRole")
     assert cr["rules"] == [{"apiGroups": ["hypershift.openshift.io"], "resources": ["hostedclusters"],
-                            "verbs": ["get", "list", "watch"]}]
+                            "verbs": ["get", "list", "watch"]},
+                           {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get"]}]
     role = get(docs, "Role")
     assert role["metadata"]["namespace"] == "openshift-gitops"
     assert role["rules"] == [{"apiGroups": [""], "resources": ["secrets"],
@@ -98,8 +102,6 @@ def test_rbac_is_only_what_the_readme_says():
     for b in (get(docs, "ClusterRoleBinding"), get(docs, "RoleBinding")):
         assert b["subjects"] == [{"kind": "ServiceAccount", "name": "hc-argo-registrar", "namespace": NS}]
     assert get(docs, "ServiceAccount")["metadata"]["name"] == "hc-argo-registrar"
-    wide = render("example", "rbac.readAllSecrets=true")
-    assert {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get"]} in get(wide, "ClusterRole")["rules"]
     assert not any(d["kind"] in ("ClusterPolicy", "Service") for d in docs)
 
 
@@ -122,12 +124,16 @@ def test_guardrail_example_digest_kyverno_and_metrics():
     assert get(docs, "Service")["spec"]["ports"][0]["port"] == 9115
 
 
+def test_values_shared_between_charts_are_accepted():
+    docs = render("example", "global.env=prod", "clusterName=mce1", "json:image.tag=1.5")
+    c = get(docs, "Deployment")["spec"]["template"]["spec"]["containers"][0]
+    assert c["image"].endswith(":1.5")
+
+
 @pytest.mark.parametrize("sets, message", [
     (["json:guest.rules=[{\"verbs\":[\"get\"]}]"], "would rewrite the built-in ClusterRole \"cluster-admin\""),
     (["json:secretLabels={\"apps.open-cluster-management.io/acm-cluster\":\"true\"}"], "secretLabels must not set"),
-    (["tokenDuration=7d"], "tokenDuration"),
-    (["image.digest=latest"], "digest"),
-    (["unknown=1"], "unknown"),
+    (["tokenDuration=7d"], "tokenDuration 7d"),
 ])
 def test_bad_values_are_refused(sets, message):
     p = render("example", *sets, check=False)
